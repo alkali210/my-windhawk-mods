@@ -95,6 +95,23 @@ static void CheckMappings(HMODULE ole) {
         "invalid rows");
 }
 
+static void CheckBadgeFallback() {
+    // Identical AND and XOR bits invert the background at the hotspot.
+    BYTE mask[32 * 4]{};
+    mask[0] = 0x80;
+    auto inverted = CreateCursor(nullptr, 0, 0, 32, 32, mask, mask);
+    assert(inverted);
+    ArrowImage image;
+    assert(!image.Read(inverted));
+    const auto start = ticks;
+    assert(Badged(inverted, Move) == inverted);
+    ++ticks;
+    assert(Badged(inverted, Move) == inverted && g_recent[0].checked == start);
+    ticks = start + 2000;
+    assert(Badged(inverted, Move) == inverted && g_recent[0].checked == ticks);
+    DestroyCursor(inverted);
+}
+
 int main() {
     HMODULE ole = LoadLibraryW(L"ole32.dll");
     assert(ole && Wh_ModInit());
@@ -175,6 +192,7 @@ int main() {
     badges = false;
     Wh_ModSettingsChanged();
     Check(copy, arrow);
+    CheckBadgeFallback();
     Wh_ModUninit();
     assert(GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS) == userBefore);
     assert(GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) == before);

@@ -59,6 +59,8 @@ BOOL Wh_SetFunctionHook(void* target, void* callback, void** original) {
     return TRUE;
 }
 
+#define WH_EDITING
+#define WH_MOD_ID L"isolated@modernize-legacy-cursors"
 #include "../modernize-legacy-cursors.wh.cpp"
 
 // Compare pixels and hotspot, as separately created cursors have different handles.

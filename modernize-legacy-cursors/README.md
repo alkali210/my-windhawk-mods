@@ -3,13 +3,16 @@
 Use your Windows pointer scheme for classic drag-and-drop cursors and other
 cursor resources you choose. No system files or pointer settings are modified.
 
+Future versions may include built-in replacements for cursors from other Windows system DLLs.
+
 ## Drag and drop
 
 Start a drag in an application that uses the default OLE cursors. Move shows
 a right arrow, copy a plus sign and link a diagonal arrow. Disallowed drops
 use Unavailable. Turn off action badges for a plain arrow or to preserve
-animation. Badges use a static frame. Disable an action to keep its original
-feedback. These settings only affect what the pointer looks like.
+animation. Badges use a static frame and are omitted for pointers with
+inverted pixels. Disable an action to keep its original feedback.
+These settings only affect what the pointer looks like.
 
 ## Custom cursor mappings
 
@@ -41,7 +44,6 @@ styles beyond that limit use the plain pointer until the mod reloads.
 
 ![OLE cursor comparisons on light and dark backgrounds](screenshots/overview.png)
 
-
 ## Development
 
 Run these commands from this directory on Windows with Python 3 and Windhawk
@@ -59,7 +61,9 @@ Builds go to `build/`. These commands do not install or update a mod.
 The capture host runs the local hook, sets its output on the test thread,
 then draws the cursor returned by GetCursor. It captures its own window
 with WM_PRINTCLIENT. This overwrites the PNGs in `screenshots/`.
-The left column shows native cursors. Larger previews use 96-pixel canvases.
+The left column shows native cursors. The larger previews use bicubic
+interpolation. The 2x capture includes a combined move, copy and link
+comparison in `screenshots/drag-actions.png` for the mod catalog.
 
 Use `--test --live` together after updating the installed mod. Both checks
 exit nonzero on failure. The live host calls SetCursor and reads GetCursor
