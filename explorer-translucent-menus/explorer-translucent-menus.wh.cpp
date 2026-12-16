@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.4
+// @version         1.3.5
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -97,6 +97,13 @@ material, tint, theme, highlight, or click animation values. Windhawk stores
 grouped settings under new keys. Settings outside the groups carry over.
 
 ## Appearance
+
+**Corner style** controls the `DWM_WINDOW_CORNER_PREFERENCE` applied to
+modified menus: **Square**, **Small rounded (`DWMWCP_ROUNDSMALL`, default)**, or
+**Large rounded (`DWMWCP_ROUND`)**. Modified tooltips and InfoTips use
+`DWMWCP_ROUNDSMALL` whenever rounded corners are enabled (even when menus use
+`DWMWCP_ROUND`, matching Windows 11 XAML tooltips), and square corners when set
+to **Square**.
 
 Enable **Hide menu border** to suppress the outline on modified menus. This
 preserves menu dimensions and works with rounded or square corners. Native
@@ -347,11 +354,19 @@ This implementation is distributed under GPL-3.0-or-later.
       - replay: 重现淡出动画
   $name: Hover highlight
   $name:zh-CN: 悬停高亮
-- roundedCorners: true
-  $name: Rounded corners
-  $name:zh-CN: 圆角
-  $description: Request small rounded corners for modified menus and tooltips.
-  $description:zh-CN: 为已修改的菜单和 Tooltip 启用小圆角。
+- cornerStyle: small
+  $name: Corner style
+  $name:zh-CN: 圆角样式
+  $description: Corner rounding for modified menus. Tooltips use small rounded corners (DWMWCP_ROUNDSMALL) when rounded corners are enabled, even if menus use DWMWCP_ROUND.
+  $description:zh-CN: 已修改菜单的圆角样式。启用圆角时，即使菜单选择 DWMWCP_ROUND，Tooltip 仍使用小圆角（DWMWCP_ROUNDSMALL）。
+  $options:
+  - none: Square
+  - small: Small rounded (DWMWCP_ROUNDSMALL)
+  - round: Large rounded (DWMWCP_ROUND)
+  $options:zh-CN:
+  - none: 直角
+  - small: 小圆角（DWMWCP_ROUNDSMALL）
+  - round: 大圆角（DWMWCP_ROUND）
 - hideMenuBorder: true
   $name: Hide menu border
   $name:zh-CN: 隐藏菜单边框
@@ -446,6 +461,28 @@ SelectionFade ParseSelectionFade(PCWSTR value) {
     return SelectionFade::Replay;
 }
 
+enum class CornerStyle { Square, Small, Round };
+
+CornerStyle ParseCornerStyle(PCWSTR value) {
+    if (value && !_wcsicmp(value, L"none"))
+        return CornerStyle::Square;
+    if (value && !_wcsicmp(value, L"round"))
+        return CornerStyle::Round;
+    return CornerStyle::Small;
+}
+
+DWORD CornerPreference(CornerStyle style, bool tooltip) {
+    switch (style) {
+        case CornerStyle::Square:
+            return DWMWCP_DONOTROUND;
+        case CornerStyle::Round:
+            return tooltip ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
+        case CornerStyle::Small:
+        default:
+            return DWMWCP_ROUNDSMALL;
+    }
+}
+
 PCWSTR MaterialName(Material material) {
     constexpr PCWSTR names[] = {
         L"native",         L"solid",          L"transparent", L"acrylic",
@@ -498,7 +535,7 @@ COLORREF ParseRgbColor(PCWSTR value, COLORREF fallback) {
 }
 
 struct Settings {
-    bool roundedCorners;
+    CornerStyle cornerStyle = CornerStyle::Small;
     bool ctrlBypass;
     Material material = Material::Acrylic;
     int tintOpacity = 35;
@@ -1262,7 +1299,7 @@ bool EnableBackdropAlpha(Backdrop& backdrop) {
     return SUCCEEDED(result);
 }
 
-bool ApplyBackdrop(Backdrop& popup) {
+bool ApplyBackdrop(Backdrop& popup, bool tooltip = false) {
     if (popup.applying)
         return false;
     popup.applying = true;
@@ -1383,15 +1420,14 @@ bool ApplyBackdrop(Backdrop& popup) {
         popup.applying = false;
         return false;
     }
-    DWORD corner =
-        g_settings.roundedCorners ? DWMWCP_ROUNDSMALL : DWMWCP_DONOTROUND;
+    DWORD corner = CornerPreference(g_settings.cornerStyle, tooltip);
     if (popup.haveCorner) {
         HRESULT cornerResult =
             DwmSetWindowAttribute(popup.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
                                   &corner, sizeof(corner));
         popup.cornerChanged |= SUCCEEDED(cornerResult);
-        ETM_LOG(L"Corner hwnd=%p rounded=%d hr=0x%08lx", popup.hwnd,
-                g_settings.roundedCorners, cornerResult);
+        ETM_LOG(L"Corner hwnd=%p pref=%lu hr=0x%08lx", popup.hwnd,
+                corner, cornerResult);
     } else {
         ETM_LOG(
             L"Corner hwnd=%p: previous value unreadable; keeping native state",
@@ -1895,28 +1931,41 @@ HRESULT WINAPI DwmSetWindowAttributeHook(HWND hwnd,
                                                            value, size);
     }
     CallGuard call;
-    COLORREF hidden = DWMWA_COLOR_NONE;
     Popup* popup = nullptr;
-    if (attribute == DWMWA_BORDER_COLOR && value && size == sizeof(COLORREF) &&
-        g_settings.hideMenuBorder && t_scope && t_scope->allowed &&
+    if (value && t_scope && t_scope->allowed &&
         !g_stopping.load(std::memory_order_relaxed)) {
         popup = t_scope->Find(hwnd);
         if (!popup || !popup->active)
             popup = nullptr;
     }
-    // Shell/UxTheme can set the border again after post-layout preparation,
-    // including when showing a child. Protect only an already modified HWND;
-    // native/bypassed/unsupported menus and unrelated windows pass through.
-    HRESULT result =
-        g_dwmSetWindowAttribute(hwnd, attribute, popup ? &hidden : value, size);
-    if (popup && SUCCEEDED(result))
-        popup->borderColorChanged = true;
-    // Initial application is logged by ApplyBackdrop. Record subsequent native
-    // writes here without tracing paints or querying window geometry.
-    if (popup && !popup->applying)
-        ETM_LOG(L"Border hwnd=%p action=protect effective=0x%08lx hr=0x%08lx",
-                hwnd, hidden, result);
-    return result;
+    // Shell/UxTheme can write border color and corner preference again after
+    // post-layout preparation, including when showing a child. Protect only an
+    // already modified HWND; native/bypassed/unsupported menus pass through.
+    if (popup && attribute == DWMWA_BORDER_COLOR &&
+        size == sizeof(COLORREF) && g_settings.hideMenuBorder) {
+        COLORREF hidden = DWMWA_COLOR_NONE;
+        HRESULT result =
+            g_dwmSetWindowAttribute(hwnd, attribute, &hidden, size);
+        if (SUCCEEDED(result))
+            popup->borderColorChanged = true;
+        if (!popup->applying)
+            ETM_LOG(L"Border hwnd=%p action=protect effective=0x%08lx hr=0x%08lx",
+                    hwnd, hidden, result);
+        return result;
+    }
+    if (popup && attribute == DWMWA_WINDOW_CORNER_PREFERENCE &&
+        size == sizeof(DWORD) && popup->haveCorner) {
+        DWORD corner = CornerPreference(g_settings.cornerStyle, false);
+        HRESULT result =
+            g_dwmSetWindowAttribute(hwnd, attribute, &corner, size);
+        if (SUCCEEDED(result))
+            popup->cornerChanged = true;
+        if (!popup->applying)
+            ETM_LOG(L"Corner hwnd=%p action=protect effective=%lu hr=0x%08lx",
+                    hwnd, corner, result);
+        return result;
+    }
+    return g_dwmSetWindowAttribute(hwnd, attribute, value, size);
 }
 
 bool ClearBorderPixels(HDC dc, const RECT& outer, const RECT& client) {
@@ -3640,7 +3689,7 @@ LRESULT CALLBACK InfoTipSubclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
                 backdrop.dark = UsesDarkMenus();
                 state->buffered = SUCCEEDED(BufferedPaintInit());
                 state->styled = state->buffered && ReadBackdrop(backdrop) &&
-                    EnableBackdropAlpha(backdrop) && ApplyBackdrop(backdrop) &&
+                    EnableBackdropAlpha(backdrop) && ApplyBackdrop(backdrop, true) &&
                     !state->detached;
                 state->busy = false;
                 if (state->styled) {
@@ -3819,7 +3868,8 @@ BOOL Wh_ModInit() {
     g_settings.repairIcons = Wh_GetIntSetting(L"repairIcons") != 0;
     g_settings.removeIconBackground =
         Wh_GetIntSetting(L"removeIconBackground") != 0;
-    g_settings.roundedCorners = Wh_GetIntSetting(L"roundedCorners") != 0;
+    g_settings.cornerStyle = ParseCornerStyle(
+        WindhawkUtils::StringSetting::make(L"cornerStyle"));
     g_settings.hideMenuBorder = Wh_GetIntSetting(L"hideMenuBorder") != 0;
     g_settings.styleWindowMenu = Wh_GetIntSetting(L"styleWindowMenu") != 0;
     g_settings.styleFileInfoTips = Wh_GetIntSetting(L"styleFileInfoTips") != 0;
@@ -3861,8 +3911,7 @@ BOOL Wh_ModInit() {
                                          &g_createCompatibleDC) ||
          !WindhawkUtils::SetFunctionHook(DeleteDC, DeleteDCHook, &g_deleteDC)))
         return FALSE;
-    if (g_settings.hideMenuBorder &&
-        !WindhawkUtils::SetFunctionHook(DwmSetWindowAttribute,
+    if (!WindhawkUtils::SetFunctionHook(DwmSetWindowAttribute,
                                         DwmSetWindowAttributeHook,
                                         &g_dwmSetWindowAttribute))
         return FALSE;

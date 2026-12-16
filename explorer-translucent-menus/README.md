@@ -72,6 +72,13 @@ grouped settings under new keys. Settings outside the groups carry over.
 
 ## Appearance
 
+**Corner style** controls the `DWM_WINDOW_CORNER_PREFERENCE` applied to
+modified menus: **Square**, **Small rounded (`DWMWCP_ROUNDSMALL`, default)**, or
+**Large rounded (`DWMWCP_ROUND`)**. Modified tooltips and InfoTips use
+`DWMWCP_ROUNDSMALL` whenever rounded corners are enabled (even when menus use
+`DWMWCP_ROUND`, matching Windows 11 XAML tooltips), and square corners when set
+to **Square**.
+
 Enable **Hide menu border** to suppress the outline on modified menus. This
 preserves menu dimensions and works with rounded or square corners. Native
 mode and Ctrl bypass retain the complete Windows appearance.

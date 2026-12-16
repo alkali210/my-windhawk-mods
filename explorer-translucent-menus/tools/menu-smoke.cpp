@@ -1144,8 +1144,9 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             etm::g_settings.theme = static_cast<int>(SendMessageW(previewThemes, CB_GETCURSEL, 0, 0));
         if (LOWORD(wp) == 1004)
             etm::g_settings.hideMenuBorder = SendMessageW(previewBorder, BM_GETCHECK, 0, 0) == BST_CHECKED;
-        if (LOWORD(wp) == 1005)
-            etm::g_settings.roundedCorners = SendMessageW(previewCorners, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        if (LOWORD(wp) == 1005 && HIWORD(wp) == CBN_SELCHANGE)
+            etm::g_settings.cornerStyle = static_cast<etm::CornerStyle>(
+                SendMessageW(previewCorners, CB_GETCURSEL, 0, 0));
         if (LOWORD(wp) == 1006 && HIWORD(wp) == CBN_SELCHANGE)
             etm::g_settings.selectionFade = static_cast<etm::SelectionFade>(
                 SendMessageW(previewSelectionFade, CB_GETCURSEL, 0, 0));
@@ -1226,6 +1227,16 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         Check(SUCCEEDED(result) && trace.borderWrites == before + 1 && trace.lastBorderColor == DWMWA_COLOR_NONE,
                               "late Shell-style border reset cannot restore a modified menu outline");
                     }
+                    DWORD requestedCorner = DWMWCP_ROUNDSMALL;
+                    HRESULT cornerResult = DwmSetWindowAttribute(
+                        popup.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                        &requestedCorner, sizeof(requestedCorner));
+                    DWORD actualCorner = DWMWCP_DEFAULT;
+                    DwmGetWindowAttribute(popup.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                          &actualCorner, sizeof(actualCorner));
+                    Check(SUCCEEDED(cornerResult) &&
+                          actualCorner == etm::CornerPreference(etm::g_settings.cornerStyle, false),
+                          "late Shell-style corner reset cannot overwrite the configured menu corner");
                 }
             }
         }
@@ -2325,9 +2336,42 @@ void CheckStatusBarTooltip(HWND owner, CreateChild create) {
                  "file InfoTip option alone leaves status bar tooltips native");
     showAndCheck(true, aboveStatusBar, false,
                  "non-status-bar DirectUI tooltips above SHELLDLL_DefView stay native");
+    etm::g_settings.cornerStyle = etm::CornerStyle::Round;
     showAndCheck(true, inStatusBar, true,
                  "status bar view button tooltip displays the configured acrylic tint",
                  true);
+    // Verify corner preference parsing and tooltip clamping when menus use DWMWCP_ROUND.
+    Check(etm::ParseCornerStyle(L"none") == etm::CornerStyle::Square &&
+          etm::ParseCornerStyle(L"small") == etm::CornerStyle::Small &&
+          etm::ParseCornerStyle(L"round") == etm::CornerStyle::Round &&
+          etm::ParseCornerStyle(L"") == etm::CornerStyle::Small &&
+          etm::ParseCornerStyle(nullptr) == etm::CornerStyle::Small,
+          "ParseCornerStyle maps known values and defaults to Small");
+    Check(etm::CornerPreference(etm::CornerStyle::Square, false) == DWMWCP_DONOTROUND &&
+          etm::CornerPreference(etm::CornerStyle::Small, false) == DWMWCP_ROUNDSMALL &&
+          etm::CornerPreference(etm::CornerStyle::Round, false) == DWMWCP_ROUND &&
+          etm::CornerPreference(etm::CornerStyle::Square, true) == DWMWCP_DONOTROUND &&
+          etm::CornerPreference(etm::CornerStyle::Small, true) == DWMWCP_ROUNDSMALL &&
+          etm::CornerPreference(etm::CornerStyle::Round, true) == DWMWCP_ROUNDSMALL,
+          "tooltips clamp DWMWCP_ROUND to DWMWCP_ROUNDSMALL while menus use DWMWCP_ROUND");
+    {
+        etm::g_settings.styleFileInfoTips = false;
+        etm::g_settings.styleStatusBarTooltips = true;
+        etm::g_settings.cornerStyle = etm::CornerStyle::Round;
+        SetCursorPos(inStatusBar.x, inStatusBar.y);
+        SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&tool));
+        PumpFor(150);
+        DWORD tipCorner = DWMWCP_DEFAULT;
+        HRESULT hr = DwmGetWindowAttribute(tip, DWMWA_WINDOW_CORNER_PREFERENCE,
+                                           &tipCorner, sizeof(tipCorner));
+        Check(SUCCEEDED(hr) && tipCorner == DWMWCP_ROUNDSMALL,
+              "live tooltip applies DWMWCP_ROUNDSMALL even when menu corner style is DWMWCP_ROUND");
+        SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&tool));
+        ULONGLONG deadline = GetTickCount64() + 1000;
+        while (IsWindowVisible(tip) && GetTickCount64() < deadline)
+            PumpFor(10);
+    }
+    etm::g_settings.cornerStyle = etm::CornerStyle::Small;
     showAndCheck(true, aboveStatusBar, false,
                  "after hiding, a non-status-bar DirectUI tooltip remains native");
 
@@ -2609,7 +2653,7 @@ int main(int argc, char** argv) {
     // Automated fixtures must not depend on the user's physical Ctrl state.
     // Native/nested bypass behavior is checked separately by CheckNativeBypass.
     etm::g_settings = {};
-    etm::g_settings.roundedCorners = true;
+    etm::g_settings.cornerStyle = etm::CornerStyle::Small;
     etm::g_settings.ctrlBypass = preview;
     etm::g_setComposition = reinterpret_cast<etm::CompositionAttribute_t>(GetProcAddress(
         GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
@@ -2710,9 +2754,12 @@ int main(int argc, char** argv) {
             400, 20, 150, 28, owner, reinterpret_cast<HMENU>(1003), wc.hInstance, nullptr);
         previewBorder = CreateWindowW(L"BUTTON", L"Hide menu border", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
             20, 50, 205, 24, owner, reinterpret_cast<HMENU>(1004), wc.hInstance, nullptr);
-        previewCorners = CreateWindowW(L"BUTTON", L"Rounded corners", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            240, 50, 205, 24, owner, reinterpret_cast<HMENU>(1005), wc.hInstance, nullptr);
-        SendMessageW(previewCorners, BM_SETCHECK, BST_CHECKED, 0);
+        previewCorners = CreateWindowW(L"COMBOBOX", L"Corner style",
+            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 240, 50, 205, 140,
+            owner, reinterpret_cast<HMENU>(1005), wc.hInstance, nullptr);
+        for (PCWSTR label : {L"Square", L"Small (DWMWCP_ROUNDSMALL)", L"Large (DWMWCP_ROUND)"})
+            SendMessageW(previewCorners, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(previewCorners, CB_SETCURSEL, 1, 0);
         previewSelectionFade = CreateWindowW(L"COMBOBOX", L"Selection fade",
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 460, 50, 180, 140,
             owner, reinterpret_cast<HMENU>(1006), wc.hInstance, nullptr);
@@ -2759,8 +2806,9 @@ int main(int argc, char** argv) {
         seedBorderColor = false;
         ShowTestMenu(owner, menu, true);
         auditBorderRestore = false;
-        for (bool rounded : {false, true}) {
-            etm::g_settings.roundedCorners = rounded;
+        for (auto corner : {etm::CornerStyle::Square, etm::CornerStyle::Small,
+                            etm::CornerStyle::Round}) {
+            etm::g_settings.cornerStyle = corner;
             for (auto material : {etm::Material::Acrylic, etm::Material::SystemAcrylic,
                     etm::Material::Mica, etm::Material::MicaAlt}) {
                 etm::g_settings.material = material;
@@ -2768,7 +2816,7 @@ int main(int argc, char** argv) {
             }
         }
         etm::g_settings.material = etm::Material::Acrylic;
-        etm::g_settings.roundedCorners = true;
+        etm::g_settings.cornerStyle = etm::CornerStyle::Small;
         DWORD hiddenBefore = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
         for (int i = 0; i < 5; ++i) ShowTestMenu(owner, menu, true);
         DWORD hiddenAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
