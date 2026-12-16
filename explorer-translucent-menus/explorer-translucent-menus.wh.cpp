@@ -3,8 +3,8 @@
 // @name            Explorer Translucent Menus
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
-// @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质和可选无边框
-// @version         1.3.2
+// @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
+// @version         1.3.3
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -248,7 +248,9 @@ This implementation is distributed under GPL-3.0-or-later.
 - materialsAndTint:
     - backgroundEffect: acrylic
       $name: Background material
+      $name:zh-CN: 背景材质
       $description: Applies only to classic Explorer popup menus. Native disables all modifications.
+      $description:zh-CN: 仅适用于文件资源管理器经典弹出菜单。选择“原生”将禁用所有修改。
       $options:
       - none: Native
       - solid: Solid
@@ -258,71 +260,126 @@ This implementation is distributed under GPL-3.0-or-later.
       - system: System Acrylic
       - mica: Mica
       - mica-alt: Mica Alt
+      $options:zh-CN:
+      - none: 原生
+      - solid: 纯色
+      - transparent: 透明
+      - acrylic: Acrylic（可调色调）
+      - modern-acrylic: Modern Acrylic
+      - system: System Acrylic
+      - mica: Mica
+      - mica-alt: Mica Alt
     - theme: auto
       $name: Menu theme
+      $name:zh-CN: 菜单主题
       $description: Select the palette for modified menus.
+      $description:zh-CN: 为已修改的菜单选择配色主题。
       $options:
       - auto: Follow Windows
       - light: Light
       - dark: Dark
+      $options:zh-CN:
+      - auto: 跟随 Windows
+      - light: 浅色
+      - dark: 深色
     - matchMenuForeground: true
       $name: Match text and symbols to menu theme
+      $name:zh-CN: 使文字和符号与菜单主题匹配
       $description: Use the selected Light or Dark palette for menu text and system symbols, including title bar menu glyphs. Follow Windows keeps native colors. Menu item icons are unchanged.
+      $description:zh-CN: 使用所选的浅色或深色配色绘制菜单文字和系统符号（包括标题栏菜单字形）。选择“跟随 Windows”时保留原生颜色。菜单项图标不受影响。
     - tintOpacity: 35
       $name: Tint opacity
+      $name:zh-CN: 色调不透明度
       $description: 0-100. Applies to Acrylic and Transparent.
+      $description:zh-CN: 0-100。适用于 Acrylic 和透明材质。
     - lightTint: "#F5F5F5"
       $name: Light tint color
+      $name:zh-CN: 浅色主题色调颜色
       $description: "#RRGGBB color for Solid, Transparent, Acrylic and Modern Acrylic in the light theme."
+      $description:zh-CN: "浅色主题下用于纯色、透明、Acrylic 和 Modern Acrylic 的 #RRGGBB 颜色值。"
     - darkTint: "#202020"
       $name: Dark tint color
+      $name:zh-CN: 深色主题色调颜色
       $description: "#RRGGBB color for Solid, Transparent, Acrylic and Modern Acrylic in the dark theme."
+      $description:zh-CN: "深色主题下用于纯色、透明、Acrylic 和 Modern Acrylic 的 #RRGGBB 颜色值。"
   $name: Materials and Tint
+  $name:zh-CN: 材质与色调
 - hoverHighlight:
     - highlightOpacity: 28
       $name: Hover highlight opacity
+      $name:zh-CN: 悬停高亮不透明度
       $description: 1-100 for the custom highlight. Set to 0 to use the native highlight.
+      $description:zh-CN: 1-100 用于自定义高亮。设为 0 以使用原生高亮。
     - highlightColor: auto
       $name: Hover highlight color
+      $name:zh-CN: 悬停高亮颜色
       $description: "#RRGGBB for both themes, or auto for the default light and dark colors. Applies only to the custom highlight."
+      $description:zh-CN: "同时用于浅色和深色主题的 #RRGGBB 颜色值，或填写 auto 使用默认的浅色和深色颜色。仅适用于自定义高亮。"
     - highlightRadius: 4
       $name: Hover highlight corner radius
+      $name:zh-CN: 悬停高亮圆角半径
       $description: Non-negative DIP, scaled with display DPI. Set to 0 for square corners.
+      $description:zh-CN: 非负 DIP 值，随显示器 DPI 缩放。设为 0 表示直角。
     - highlightInset: 0
       $name: Hover highlight inset
+      $name:zh-CN: 悬停高亮内边距
       $description: Non-negative DIP on all sides, scaled with display DPI. A large inset can hide the highlight.
+      $description:zh-CN: 四周的非负 DIP 值，随显示器 DPI 缩放。过大的内边距可能会隐藏高亮。
     - selectionFade: replay
       $name: Menu item click animation
+      $name:zh-CN: 菜单项点击动画
       $description: Applies to modified menus only. Native can briefly show a black background; Replay fades a snapshot of the composited item. Menu opening animations are unchanged.
+      $description:zh-CN: 仅适用于已修改的菜单。“Windows 动画”可能会短暂出现黑色背景；“重现淡出动画”会对合成后的菜单项快照执行淡出效果。菜单打开动画不受影响。
       $options:
       - native: Windows animation (may show black background)
       - instant: Close immediately
       - replay: Recreate fade animation
+      $options:zh-CN:
+      - native: Windows 动画（可能出现黑色背景）
+      - instant: 立即关闭
+      - replay: 重现淡出动画
   $name: Hover highlight
+  $name:zh-CN: 悬停高亮
 - roundedCorners: true
   $name: Rounded corners
+  $name:zh-CN: 圆角
   $description: Request small rounded corners for modified menus and tooltips.
+  $description:zh-CN: 为已修改的菜单和 Tooltip 启用小圆角。
 - hideMenuBorder: true
   $name: Hide menu border
+  $name:zh-CN: 隐藏菜单边框
   $description: Suppress the outline on modified menus and tooltips without changing their size.
+  $description:zh-CN: 隐藏已修改菜单和 Tooltip 的外边框，且不改变其尺寸。
 - styleWindowMenu: true
   $name: Apply material to title bar menu
+  $name:zh-CN: 对标题栏菜单应用材质
   $description: Apply the same appearance and mouse click animation settings to File Explorer's title bar menu (right-click or Alt+Space).
+  $description:zh-CN: 将相同的外观和鼠标点击动画设置应用于文件资源管理器的标题栏菜单（右键点击或按 Alt+Space）。
 - styleFileInfoTips: true
   $name: Apply material to file information tooltips
+  $name:zh-CN: 对文件信息 Tooltip 应用材质
   $description: Use the menu material, tint, theme, corners and border setting for file-list and desktop icon tooltips.
+  $description:zh-CN: 将菜单的材质、色调、主题、圆角和边框设置应用于文件列表和桌面图标的 Tooltip。
 - styleNavigationTooltips: true
   $name: Apply material to navigation pane label tooltips
+  $name:zh-CN: 对导航窗格标签 Tooltip 应用材质
   $description: Style the full labels that appear when hovering over truncated item names in File Explorer's navigation pane. Other navigation and toolbar tooltips are unchanged.
+  $description:zh-CN: 为悬停在文件资源管理器导航窗格中被截断的项目名称上时显示的完整标签应用样式。其他导航和工具栏 Tooltip 保持不变。
 - repairIcons: true
   $name: Repair legacy icon transparency
+  $name:zh-CN: 修复旧版图标透明度
   $description: Convert copied legacy RGB icons to premultiplied alpha without modifying the source bitmaps.
+  $description:zh-CN: 将复制的旧版 RGB 图标转换为预乘 Alpha，而不修改源位图。
 - removeIconBackground: true
   $name: Remove legacy icon backgrounds
+  $name:zh-CN: 移除旧版图标背景
   $description: Remove corner-connected white, black, or magenta backgrounds. Disable for icons with intentional solid borders.
+  $description:zh-CN: 移除与边角相连的白色、黑色或品红色背景。如果图标本身带有实色边框，请禁用此选项。
 - ctrlBypass: false
   $name: Hold Ctrl to bypass
+  $name:zh-CN: 按住 Ctrl 键临时绕过
   $description: Hold Ctrl before opening a menu to keep its complete native appearance and behavior.
+  $description:zh-CN: 打开菜单前按住 Ctrl 键，以保留完整的原生外观和行为。
 */
 // ==/WindhawkModSettings==
 // clang-format on
