@@ -97,7 +97,12 @@ label that appears when you hover over a truncated name in File Explorer's
 navigation pane. Windows still controls when and where the label opens and
 how it dismisses. Other navigation, toolbar, and taskbar tooltips are unchanged.
 
-These three options are enabled by default on new installs and can be turned
+Enable **Apply material to status bar view button tooltips** to style the
+tooltips that appear when you hover over the Details and Large thumbnails
+buttons in File Explorer's status bar. Other window and toolbar tooltips are
+unchanged.
+
+These four options are enabled by default on new installs and can be turned
 off independently.
 
 Unloading or reloading the mod clears its state from existing tooltip windows
@@ -204,6 +209,8 @@ For file-list and desktop icon InfoTips, look for `fileInfoTips=1` at
 initialization and a `File InfoTip` line when a tooltip receives the material.
 For truncated navigation labels, look for `navigationTooltips=1` and a
 `Navigation label tooltip` line.
+For status bar view button tooltips, look for `statusBarTooltips=1` and a
+`Status bar tooltip` line.
 The `Material ... applied=1` log means DWM accepted the backdrop settings;
 it does not confirm that the native tooltip background was cleared.
 

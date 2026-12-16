@@ -2241,6 +2241,171 @@ void CheckNavigationLabelTooltip(HWND owner, HWND pane) {
     DestroyWindow(pane);
 }
 
+template <typename CreateChild>
+void CheckStatusBarTooltip(HWND owner, CreateChild create) {
+    HWND tab = create(L"ShellTabWindowClass", owner, 620, 410);
+    HWND duiView = tab ? create(L"DUIViewWndClassName", tab, 620, 410) : nullptr;
+    HWND duiHost = duiView ? create(L"DirectUIHWND", duiView, 620, 410) : nullptr;
+    HWND sink = duiHost ? create(L"CtrlNotifySink", duiHost, 620, 380) : nullptr;
+    HWND shellView = sink ? create(L"SHELLDLL_DefView", sink, 620, 380) : nullptr;
+    HWND tip = duiHost ? CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+        WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, 0, 0, 0, 0,
+        owner, nullptr, GetModuleHandleW(nullptr), nullptr) : nullptr;
+    Check(shellView && tip && GetWindowTheme(tip),
+          "status bar fixture owns a themed DirectUI tooltip");
+    if (!shellView || !tip || !GetWindowTheme(tip)) {
+        if (tip) DestroyWindow(tip);
+        if (tab) DestroyWindow(tab);
+        return;
+    }
+    // Mirror Explorer's DirectUI status bar tooltip, which clears its window
+    // theme handle before showing and paints its background via FillRect.
+    SetWindowTheme(tip, L"", L"");
+    Check(!GetWindowTheme(tip),
+          "status bar fixture exercises the unthemed DirectUI tooltip path");
+
+    wchar_t label[] = L"Displays items using detailed information.";
+    TOOLINFOW tool{sizeof(tool)};
+    tool.uFlags = TTF_IDISHWND | TTF_TRACK | TTF_ABSOLUTE;
+    tool.hwnd = duiHost;
+    tool.uId = reinterpret_cast<UINT_PTR>(duiHost);
+    tool.lpszText = label;
+    Check(SendMessageW(tip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool)),
+          "registered a status bar tooltip tool");
+
+    POINT original{};
+    GetCursorPos(&original);
+    POINT inStatusBar{580, 395};
+    POINT aboveStatusBar{300, 150};
+    POINT tipPos{200, 150};
+    ClientToScreen(duiHost, &inStatusBar);
+    ClientToScreen(duiHost, &aboveStatusBar);
+    ClientToScreen(duiHost, &tipPos);
+    SetWindowPos(tab, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    UpdateWindow(owner);
+    SendMessageW(tip, TTM_TRACKPOSITION, 0, MAKELPARAM(tipPos.x, tipPos.y));
+
+    auto showAndCheck = [&](bool enabled, POINT cursor, bool expectStyled,
+                            const char* description, bool checkPointerLeave = false) {
+        etm::g_settings.styleFileInfoTips = !enabled;
+        etm::g_settings.styleStatusBarTooltips = enabled;
+        SetCursorPos(cursor.x, cursor.y);
+        SendMessageW(tip, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&tool));
+        PumpFor(320);
+        auto* state = static_cast<etm::InfoTipState*>(
+            GetPropW(tip, etm::kInfoTipStateProperty));
+        COLORREF pixel = IsWindowVisible(tip) ? SampleInfoTip(tip) : CLR_INVALID;
+        Check(IsWindowVisible(tip) &&
+              (expectStyled ? state && state->styled && state->source == duiHost
+                            : !state || (!state->styled && !state->source)) &&
+              pixel != CLR_INVALID && GetGValue(pixel) > 150 &&
+              (GetRValue(pixel) > GetGValue(pixel) + 2) == expectStyled,
+              description);
+        if (checkPointerLeave && expectStyled) {
+            SetCursorPos(aboveStatusBar.x, aboveStatusBar.y);
+            RedrawWindow(tip, nullptr, nullptr,
+                         RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+            COLORREF moved = SampleInfoTip(tip);
+            state = static_cast<etm::InfoTipState*>(
+                GetPropW(tip, etm::kInfoTipStateProperty));
+            Check(state && state->styled && state->source == duiHost &&
+                  moved != CLR_INVALID && GetGValue(moved) > 150 &&
+                  GetRValue(moved) > GetGValue(moved) + 2,
+                  "status bar tooltip keeps its material when the pointer leaves before hide");
+        }
+        SendMessageW(tip, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&tool));
+        ULONGLONG deadline = GetTickCount64() + 1000;
+        while (IsWindowVisible(tip) && GetTickCount64() < deadline)
+            PumpFor(10);
+        Check(!IsWindowVisible(tip), "status bar tooltip dismisses cleanly");
+    };
+
+    showAndCheck(false, inStatusBar, false,
+                 "file InfoTip option alone leaves status bar tooltips native");
+    showAndCheck(true, aboveStatusBar, false,
+                 "non-status-bar DirectUI tooltips above SHELLDLL_DefView stay native");
+    showAndCheck(true, inStatusBar, true,
+                 "status bar view button tooltip displays the configured acrylic tint",
+                 true);
+    showAndCheck(true, aboveStatusBar, false,
+                 "after hiding, a non-status-bar DirectUI tooltip remains native");
+
+    // Degenerate SHELLDLL_DefView rect must not widen the status bar band.
+    SetWindowPos(shellView, nullptr, 0, 0, 0, 0, SWP_NOZORDER | SWP_NOMOVE);
+    SetCursorPos(aboveStatusBar.x, aboveStatusBar.y);
+    Check(!etm::PointerInStatusBarBand(duiHost),
+          "empty SHELLDLL_DefView rect does not match the status bar band");
+
+    // Pure WS_CHILD tooltip keeps a non-desktop parent and must not be subclassed.
+    HWND childTip = CreateWindowExW(0, TOOLTIPS_CLASSW, nullptr,
+        WS_CHILD | TTS_NOPREFIX, 0, 0, 0, 0,
+        owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (childTip) {
+        etm::AttachInfoTip(childTip);
+        Check(GetAncestor(childTip, GA_PARENT) != GetDesktopWindow() &&
+              !GetPropW(childTip, L"UxSubclassInfo"),
+              "non-desktop-parented WS_CHILD tooltip is never subclassed");
+        DestroyWindow(childTip);
+    }
+
+    // FillRectHook must only clear non-null brushes on unthemed tooltips.
+    {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader = {sizeof(BITMAPINFOHEADER), 16, -16, 1, 32, BI_RGB};
+        DWORD* bits = nullptr;
+        HBITMAP dib = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS,
+                                       reinterpret_cast<void**>(&bits), nullptr, 0);
+        HDC mem = CreateCompatibleDC(nullptr);
+        HGDIOBJ old = dib && mem ? SelectObject(mem, dib) : nullptr;
+        if (bits && old && old != HGDI_ERROR) {
+            RECT area{0, 0, 16, 16};
+            HBRUSH white = static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH));
+            HTHEME probeTheme = OpenThemeData(nullptr, L"Tooltip");
+            const etm::InfoTipPaint* prev = etm::t_infoTipPaint;
+
+            etm::InfoTipPaint themedPaint{tip, mem, probeTheme, false, false};
+            etm::t_infoTipPaint = &themedPaint;
+            bits[0] = 0x11223344;
+            FillRect(mem, &area, white);
+            GdiFlush();
+            Check((bits[0] & 0x00ffffff) == 0x00ffffff,
+                  "FillRectHook passes through on themed tooltips");
+
+            etm::InfoTipPaint unthemedPaint{tip, mem, probeTheme, false, true};
+            bits[0] = 0x77112233;
+            int expectedNull = etm::g_fillRect(mem, &area, nullptr);
+            GdiFlush();
+            DWORD expectedPixel = bits[0];
+
+            etm::t_infoTipPaint = &unthemedPaint;
+            bits[0] = 0x77112233;
+            int nullResult = FillRect(mem, &area, nullptr);
+            GdiFlush();
+            Check(nullResult == expectedNull && bits[0] == expectedPixel,
+                  "FillRectHook preserves native behavior for null brush");
+
+            int clearResult = FillRect(mem, &area, white);
+            GdiFlush();
+            Check(clearResult != 0 && bits[0] == 0,
+                  "FillRectHook clears background to zero alpha on unthemed tooltips");
+
+            etm::t_infoTipPaint = prev;
+            if (probeTheme) CloseThemeData(probeTheme);
+            SelectObject(mem, old);
+        }
+        if (mem) DeleteDC(mem);
+        if (dib) DeleteObject(dib);
+    }
+
+    etm::g_settings.styleStatusBarTooltips = false;
+    etm::g_settings.styleFileInfoTips = true;
+    SetWindowPos(owner, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+    SetCursorPos(original.x, original.y);
+    DestroyWindow(tip);
+    DestroyWindow(tab);
+}
+
 void CheckInfoTipFade() {
     ACTCTXW request{sizeof(request)};
     request.lpSource = L"tools/tooltip-controls.manifest";
@@ -2314,8 +2479,10 @@ void CheckInfoTipFade() {
     if (unrelated) DestroyWindow(unrelated);
     if (desktop) DestroyWindow(desktop);
 
-    if (owner)
+    if (owner) {
         CheckNavigationLabelTooltip(owner, create(L"NamespaceTreeControl", owner, 160, 150));
+        CheckStatusBarTooltip(owner, create);
+    }
 
     if (tip && GetWindowTheme(tip)) {
         wchar_t label[] = L"Type: C++ source\r\nSize: 130 KB\r\nModified: 2026/11/21";

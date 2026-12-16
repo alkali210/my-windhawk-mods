@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.3
+// @version         1.3.4
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -123,7 +123,12 @@ label that appears when you hover over a truncated name in File Explorer's
 navigation pane. Windows still controls when and where the label opens and
 how it dismisses. Other navigation, toolbar, and taskbar tooltips are unchanged.
 
-These three options are enabled by default on new installs and can be turned
+Enable **Apply material to status bar view button tooltips** to style the
+tooltips that appear when you hover over the Details and Large thumbnails
+buttons in File Explorer's status bar. Other window and toolbar tooltips are
+unchanged.
+
+These four options are enabled by default on new installs and can be turned
 off independently.
 
 Unloading or reloading the mod clears its state from existing tooltip windows
@@ -230,6 +235,8 @@ For file-list and desktop icon InfoTips, look for `fileInfoTips=1` at
 initialization and a `File InfoTip` line when a tooltip receives the material.
 For truncated navigation labels, look for `navigationTooltips=1` and a
 `Navigation label tooltip` line.
+For status bar view button tooltips, look for `statusBarTooltips=1` and a
+`Status bar tooltip` line.
 The `Material ... applied=1` log means DWM accepted the backdrop settings;
 it does not confirm that the native tooltip background was cleared.
 
@@ -365,6 +372,11 @@ This implementation is distributed under GPL-3.0-or-later.
   $name:zh-CN: 对导航窗格标签 Tooltip 应用材质
   $description: Style the full labels that appear when hovering over truncated item names in File Explorer's navigation pane. Other navigation and toolbar tooltips are unchanged.
   $description:zh-CN: 为悬停在文件资源管理器导航窗格中被截断的项目名称上时显示的完整标签应用样式。其他导航和工具栏 Tooltip 保持不变。
+- styleStatusBarTooltips: true
+  $name: Apply material to status bar view button tooltips
+  $name:zh-CN: 对状态栏视图切换按钮 Tooltip 应用材质
+  $description: Style the tooltips that appear when hovering over the Details and Large thumbnails view buttons in File Explorer's status bar. Other window and toolbar tooltips are unchanged.
+  $description:zh-CN: 为悬停在文件资源管理器状态栏的详细信息和大缩略图视图切换按钮上时显示的 Tooltip 应用样式。其他窗口和工具栏 Tooltip 保持不变。
 - repairIcons: true
   $name: Repair legacy icon transparency
   $name:zh-CN: 修复旧版图标透明度
@@ -504,10 +516,13 @@ struct Settings {
     bool styleWindowMenu = false;
     bool styleFileInfoTips = false;
     bool styleNavigationTooltips = false;
+    bool styleStatusBarTooltips = false;
     SelectionFade selectionFade = SelectionFade::Replay;
 
     bool MatchMenuForeground() const { return matchMenuForeground && theme != 0; }
-    bool StyleTooltips() const { return styleFileInfoTips || styleNavigationTooltips; }
+    bool StyleTooltips() const {
+        return styleFileInfoTips || styleNavigationTooltips || styleStatusBarTooltips;
+    }
 };
 Settings
     g_settings{};  // Immutable while hooks are active; settings cause reload.
@@ -2552,6 +2567,7 @@ struct InfoTipPaint {
     HDC printDC;
     HTHEME theme;
     bool dark;
+    bool unthemed;
 };
 thread_local const InfoTipPaint* t_infoTipPaint = nullptr;
 
@@ -3105,10 +3121,19 @@ BOOL WINAPI AlphaBlendHook(HDC destination,
 }
 
 int WINAPI FillRectHook(HDC dc, const RECT* rect, HBRUSH brush) {
-    if (!t_scope) {
+    if (!t_scope && !t_infoTipPaint) {
         [[clang::musttail]] return g_fillRect(dc, rect, brush);
     }
     CallGuard call;
+    if (const auto* paint = !t_textDepth && rect && !IsRectEmpty(rect) && brush
+                                ? InfoTipPaintForDC(dc)
+                                : nullptr;
+        paint && paint->unthemed) {
+        return PatBlt(dc, rect->left, rect->top, rect->right - rect->left,
+                      rect->bottom - rect->top, BLACKNESS)
+                   ? 1
+                   : 0;
+    }
     // An unrelated double-buffered control can repaint during the menu loop.
     // Only accept the DC from the verified, synchronous WM_DRAWITEM context.
     Popup* popup = !t_textDepth && rect && t_scope && t_scope->drawingItem &&
@@ -3405,7 +3430,45 @@ bool IsDesktopHost(HWND hwnd) {
 constexpr PCWSTR kInfoTipStateProperty = L"ExplorerTranslucentMenus.InfoTipState";
 UINT g_detachInfoTipMessage;
 
-HWND InfoTipSource(HWND hwnd, bool& noCurrentTool) {
+HWND FindVisibleShellView(HWND duiHost) {
+    for (HWND sink = FindWindowExW(duiHost, nullptr, L"CtrlNotifySink", nullptr);
+         sink;
+         sink = FindWindowExW(duiHost, sink, L"CtrlNotifySink", nullptr)) {
+        if (!IsWindowVisible(sink))
+            continue;
+        HWND view = FindWindowExW(sink, nullptr, L"SHELLDLL_DefView", nullptr);
+        if (view && IsWindowVisible(view))
+            return view;
+    }
+    return nullptr;
+}
+
+bool PointerInStatusBarBand(HWND duiHost) {
+    HWND shellView = FindVisibleShellView(duiHost);
+    if (!shellView)
+        return false;
+    RECT duiRect{}, viewRect{};
+    POINT cursor{};
+    if (!GetWindowRect(duiHost, &duiRect) ||
+        !GetWindowRect(shellView, &viewRect) ||
+        !GetCursorPos(&cursor))
+        return false;
+    if (IsRectEmpty(&duiRect) || IsRectEmpty(&viewRect) ||
+        viewRect.bottom <= duiRect.top || viewRect.bottom >= duiRect.bottom)
+        return false;
+    RECT band{duiRect.left, viewRect.bottom, duiRect.right, duiRect.bottom};
+    return PtInRect(&band, cursor) != FALSE;
+}
+
+PCWSTR InfoTipLabel(HWND source) {
+    if (WindowClassIs(source, WC_TREEVIEWW))
+        return L"Navigation label tooltip";
+    if (WindowClassIs(GetAncestor(source, GA_PARENT), L"DUIViewWndClassName"))
+        return L"Status bar tooltip";
+    return L"File InfoTip";
+}
+
+HWND InfoTipSource(HWND hwnd, bool& noCurrentTool, bool show, HWND activeSource) {
     HWND owner = GetWindow(hwnd, GW_OWNER);
     if (GetWindowLongPtrW(hwnd, GWL_STYLE) & TTS_BALLOON)
         return nullptr;
@@ -3431,6 +3494,19 @@ HWND InfoTipSource(HWND hwnd, bool& noCurrentTool) {
         TreeView_GetToolTips(target) == hwnd)
         return target;
 
+    if (g_settings.styleStatusBarTooltips && owner && IsWindowMenuOwner(owner) &&
+        WindowClassIs(target, L"DirectUIHWND") && IsWindowVisible(target) &&
+        WindowClassIs(parent, L"DUIViewWndClassName") &&
+        WindowClassIs(GetAncestor(parent, GA_PARENT), L"ShellTabWindowClass")) {
+        // Keep an active status bar presentation styled during repaints and
+        // fade-out even after the pointer leaves the status bar band.
+        if (!show && activeSource == target)
+            return target;
+        if ((show || !IsWindowVisible(hwnd)) && PointerInStatusBarBand(target))
+            return target;
+        return nullptr;
+    }
+
     if (!g_settings.styleFileInfoTips || !WindowClassIs(parent, L"SHELLDLL_DefView"))
         return nullptr;
     if (owner && IsWindowMenuOwner(owner) && WindowClassIs(target, L"DirectUIHWND"))
@@ -3447,6 +3523,7 @@ HWND InfoTipSource(HWND hwnd, bool& noCurrentTool) {
 struct InfoTipState {
     Backdrop backdrop{};
     HWND source = nullptr;
+    HTHEME palette = nullptr;
     unsigned calls = 0;
     bool busy = false;
     bool styled = false;
@@ -3458,6 +3535,10 @@ struct InfoTipState {
         styled = false;
         source = nullptr;
         busy = true;
+        if (palette) {
+            CloseThemeData(palette);
+            palette = nullptr;
+        }
         if (HasBackdropChanges(backdrop))
             RestoreBackdrop(backdrop, destroying);
         if (buffered) {
@@ -3505,7 +3586,11 @@ LRESULT CALLBACK InfoTipSubclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
     if (!detach && !hide && (!state || !state->busy) &&
         !g_stopping.load(std::memory_order_relaxed)) {
         bool noCurrentTool = false;
-        source = InfoTipSource(hwnd, noCurrentTool);
+        HWND activeSource = (paint && !show && state && state->styled &&
+                             IsWindowVisible(hwnd))
+                                ? state->source
+                                : nullptr;
+        source = InfoTipSource(hwnd, noCurrentTool, show, activeSource);
         // Querying a control sends a synchronous message. Read the property
         // again in case that dispatch detached the subclass.
         auto* current = static_cast<InfoTipState*>(GetPropW(hwnd, kInfoTipStateProperty));
@@ -3543,33 +3628,39 @@ LRESULT CALLBACK InfoTipSubclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
         state->Reset();
         state->source = source;
         if (!state->detached && source && !HasBackdropChanges(state->backdrop) &&
-            GetWindowTheme(hwnd) && EffectsAllowed()) {
-            state->busy = true;
-            auto& backdrop = state->backdrop;
-            backdrop = {};
-            backdrop.hwnd = hwnd;
-            backdrop.dark = UsesDarkMenus();
-            state->buffered = SUCCEEDED(BufferedPaintInit());
-            state->styled = state->buffered && ReadBackdrop(backdrop) &&
-                EnableBackdropAlpha(backdrop) && ApplyBackdrop(backdrop) &&
-                !state->detached;
-            state->busy = false;
-            if (state->styled) {
-                ETM_LOG(L"%s hwnd=%p view=%p material=%s",
-                        WindowClassIs(source, WC_TREEVIEWW) ? L"Navigation label tooltip"
-                                                           : L"File InfoTip",
-                        hwnd, source, MaterialName(g_settings.material));
-            } else {
-                state->Reset();
-                state->source = source;  // Keep this presentation native.
+            EffectsAllowed()) {
+            HTHEME theme = GetWindowTheme(hwnd);
+            if (!theme)
+                state->palette = OpenThemeData(nullptr, L"Tooltip");
+            if (theme || state->palette) {
+                state->busy = true;
+                auto& backdrop = state->backdrop;
+                backdrop = {};
+                backdrop.hwnd = hwnd;
+                backdrop.dark = UsesDarkMenus();
+                state->buffered = SUCCEEDED(BufferedPaintInit());
+                state->styled = state->buffered && ReadBackdrop(backdrop) &&
+                    EnableBackdropAlpha(backdrop) && ApplyBackdrop(backdrop) &&
+                    !state->detached;
+                state->busy = false;
+                if (state->styled) {
+                    ETM_LOG(L"%s hwnd=%p view=%p material=%s",
+                            InfoTipLabel(source), hwnd, source,
+                            MaterialName(g_settings.material));
+                } else {
+                    state->Reset();
+                    state->source = source;  // Keep this presentation native.
+                }
             }
         }
     }
 
     InfoTipPaint target{};
     if (paint && source && state->styled && !state->busy) {
-        target = {hwnd, reinterpret_cast<HDC>(wp), GetWindowTheme(hwnd),
-                  state->backdrop.dark};
+        HTHEME windowTheme = GetWindowTheme(hwnd);
+        HTHEME paintTheme = windowTheme ? windowTheme : state->palette;
+        target = {hwnd, reinterpret_cast<HDC>(wp), paintTheme,
+                  state->backdrop.dark, windowTheme == nullptr};
         if (target.theme)
             t_infoTipPaint = &target;
     }
@@ -3584,6 +3675,11 @@ LRESULT CALLBACK InfoTipSubclass(HWND hwnd, UINT message, WPARAM wp, LPARAM lp,
 }
 
 void AttachInfoTip(HWND hwnd) {
+    // Only attach to top-level tooltips so EnumWindows detaches every subclass
+    // on unload. Pure WS_CHILD tooltips keep a non-desktop parent even after
+    // comctl32 clears WS_CHILD from their style.
+    if (GetAncestor(hwnd, GA_PARENT) != GetDesktopWindow())
+        return;
     HWND owner = GetWindow(hwnd, GW_OWNER);
     if (!owner || IsWindowMenuOwner(owner) || IsDesktopHost(owner))
         WindhawkUtils::SetWindowSubclassFromAnyThread(hwnd, InfoTipSubclass, 0);
@@ -3621,7 +3717,7 @@ HWND WINAPI CreateWindowExWHook(DWORD exStyle, PCWSTR className,
                                 PCWSTR windowName, DWORD style, int x, int y,
                                 int width, int height, HWND parent, HMENU menu,
                                 HINSTANCE instance, LPVOID param) {
-    if ((style & WS_CHILD) || !className ||
+    if (((style & (WS_CHILD | WS_POPUP)) == WS_CHILD) || !className ||
         (!IS_INTRESOURCE(className) &&
          !(g_settings.styleWindowMenu &&
            _wcsicmp(className, kExplorerWindowClass) == 0) &&
@@ -3728,6 +3824,7 @@ BOOL Wh_ModInit() {
     g_settings.styleWindowMenu = Wh_GetIntSetting(L"styleWindowMenu") != 0;
     g_settings.styleFileInfoTips = Wh_GetIntSetting(L"styleFileInfoTips") != 0;
     g_settings.styleNavigationTooltips = Wh_GetIntSetting(L"styleNavigationTooltips") != 0;
+    g_settings.styleStatusBarTooltips = Wh_GetIntSetting(L"styleStatusBarTooltips") != 0;
     if (g_settings.StyleTooltips()) {
         g_detachInfoTipMessage =
             RegisterWindowMessageW(L"ExplorerTranslucentMenus.DetachInfoTip." WH_MOD_ID);
@@ -3773,10 +3870,10 @@ BOOL Wh_ModInit() {
         !WindhawkUtils::SetFunctionHook(CreateWindowExW, CreateWindowExWHook,
                                         &g_createWindowEx))
         return FALSE;
-    ETM_LOG(L"Initialized on Windows build %lu material=%s titleBarMenu=%d fileInfoTips=%d navigationTooltips=%d",
+    ETM_LOG(L"Initialized on Windows build %lu material=%s titleBarMenu=%d fileInfoTips=%d navigationTooltips=%d statusBarTooltips=%d",
             version.dwBuildNumber, MaterialName(g_settings.material),
             g_settings.styleWindowMenu, g_settings.styleFileInfoTips,
-            g_settings.styleNavigationTooltips);
+            g_settings.styleNavigationTooltips, g_settings.styleStatusBarTooltips);
     return TRUE;
 }
 
