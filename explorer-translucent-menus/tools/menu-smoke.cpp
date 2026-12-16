@@ -372,12 +372,12 @@ void CheckLateCtrlBypass(HWND owner) {
     auto originalLegacy = etm::g_trackPopupMenu;
     auto material = etm::g_settings.material;
     bool bypass = etm::g_settings.ctrlBypass;
-    bool hideBorder = etm::g_settings.hideMenuBorder;
+    auto borderMode = etm::g_settings.borderMode;
     etm::g_trackPopupMenuEx = NativeProbe;
     etm::g_trackPopupMenu = NativeProbeLegacy;
     etm::g_settings.material = etm::Material::Acrylic;
     etm::g_settings.ctrlBypass = true;
-    etm::g_settings.hideMenuBorder = true;
+    etm::g_settings.borderMode = etm::BorderMode::Hidden;
     const char* cases[] = {"Ctrl held at entry", "Ctrl pressed during setup", "buffered init failure", "subclass failure"};
     for (bool legacy : {false, true}) for (unsigned scenario = 0; scenario < 4; ++scenario) {
         printf("Native fallback audit: %s / %s\n", legacy ? "TrackPopupMenu" : "TrackPopupMenuEx", cases[scenario]);
@@ -409,7 +409,7 @@ void CheckLateCtrlBypass(HWND owner) {
               "requested fallback trigger exercised; early Ctrl skips buffered initialization");
     }
     etm::g_settings.ctrlBypass = bypass;
-    etm::g_settings.hideMenuBorder = hideBorder;
+    etm::g_settings.borderMode = borderMode;
     etm::g_settings.material = material;
     etm::g_trackPopupMenuEx = original;
     etm::g_trackPopupMenu = originalLegacy;
@@ -1142,8 +1142,14 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             etm::g_settings.material = static_cast<etm::Material>(SendMessageW(previewMaterials, CB_GETCURSEL, 0, 0));
         if (LOWORD(wp) == 1002 && HIWORD(wp) == CBN_SELCHANGE)
             etm::g_settings.theme = static_cast<int>(SendMessageW(previewThemes, CB_GETCURSEL, 0, 0));
-        if (LOWORD(wp) == 1004)
-            etm::g_settings.hideMenuBorder = SendMessageW(previewBorder, BM_GETCHECK, 0, 0) == BST_CHECKED;
+        if (LOWORD(wp) == 1004 && HIWORD(wp) == CBN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageW(previewBorder, CB_GETCURSEL, 0, 0));
+            etm::g_settings.borderMode = sel == 1 ? etm::BorderMode::Hidden
+                                       : sel == 2 ? etm::BorderMode::Accent
+                                       : sel == 3 ? etm::BorderMode::Custom
+                                                  : etm::BorderMode::Native;
+            etm::g_settings.borderColor = sel == 3 ? RGB(255, 106, 0) : CLR_INVALID;
+        }
         if (LOWORD(wp) == 1005 && HIWORD(wp) == CBN_SELCHANGE)
             etm::g_settings.cornerStyle = static_cast<etm::CornerStyle>(
                 SendMessageW(previewCorners, CB_GETCURSEL, 0, 0));
@@ -1219,12 +1225,13 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (popup.active) {
                 ++live; popupWindow = popup.hwnd; SampleFrame(Trace(popup.hwnd));
                 auto& trace = Trace(popup.hwnd);
-                if (etm::g_settings.hideMenuBorder && !trace.lateBorderWrites) {
+                if (etm::g_settings.SuppressNativeBorder() && !trace.lateBorderWrites) {
+                    COLORREF expectedBorder = popup.appliedBorderColor;
                     for (COLORREF requested : {static_cast<COLORREF>(DWMWA_COLOR_DEFAULT), RGB(225, 225, 225)}) {
                         ++trace.lateBorderWrites;
                         unsigned before = trace.borderWrites;
                         HRESULT result = DwmSetWindowAttribute(popup.hwnd, DWMWA_BORDER_COLOR, &requested, sizeof(requested));
-                        Check(SUCCEEDED(result) && trace.borderWrites == before + 1 && trace.lastBorderColor == DWMWA_COLOR_NONE,
+                        Check(SUCCEEDED(result) && trace.borderWrites == before + 1 && trace.lastBorderColor == expectedBorder,
                               "late Shell-style border reset cannot restore a modified menu outline");
                     }
                     DWORD requestedCorner = DWMWCP_ROUNDSMALL;
@@ -1266,11 +1273,11 @@ LRESULT CALLBACK OwnerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                           "system backdrop attribute remains applied with native frame policy");
                 }
             } else Check(live == 0, "unsupported/bypassed popup stays native");
-            if (live && etm::g_settings.hideMenuBorder) {
+            if (live && etm::g_settings.SuppressNativeBorder()) {
                 auto popup = scope->Find(popupWindow);
                 Check(SUCCEEDED(Trace(popupWindow).lastBorderResult) &&
-                      Trace(popupWindow).lastBorderColor == DWMWA_COLOR_NONE,
-                      "DWM accepts the hidden-outline setting");
+                      Trace(popupWindow).lastBorderColor == popup->appliedBorderColor,
+                      "DWM accepts the configured border setting");
                 SendMessageW(popupWindow, WM_NCPAINT, 1, 0);
                 RECT window{}; GetWindowRect(popupWindow, &window);
                 HRGN update = CreateRectRgnIndirect(&window);
@@ -1487,18 +1494,45 @@ void CheckHighlightGeometry(HWND) {
     popup->replayHighlightSpace = etm::ReplayHighlightSpace::None;
     etm::g_settings.selectionFade = savedFade;
 
-    bool savedBorder = etm::g_settings.hideMenuBorder;
-    for (bool hide : {false, true}) {
-        etm::g_settings.hideMenuBorder = hide;
+    auto savedBorderMode = etm::g_settings.borderMode;
+    COLORREF savedBorderColor = etm::g_settings.borderColor;
+    {
+        etm::BorderMode mode = etm::BorderMode::Native;
+        COLORREF parsed = CLR_INVALID;
+        etm::ParseBorderColorSetting(L"none", mode, parsed);
+        Check(mode == etm::BorderMode::Hidden && parsed == CLR_INVALID,
+              "ParseBorderColorSetting parses none as Hidden");
+        etm::ParseBorderColorSetting(L"native", mode, parsed);
+        Check(mode == etm::BorderMode::Native && parsed == CLR_INVALID,
+              "ParseBorderColorSetting parses native as Native");
+        etm::ParseBorderColorSetting(L"ACCENT", mode, parsed);
+        Check(mode == etm::BorderMode::Accent && parsed == CLR_INVALID,
+              "ParseBorderColorSetting parses accent case-insensitively");
+        etm::ParseBorderColorSetting(L"#fF6a00", mode, parsed);
+        Check(mode == etm::BorderMode::Custom && parsed == RGB(255, 106, 0),
+              "ParseBorderColorSetting parses custom #RRGGBB");
+        etm::ParseBorderColorSetting(L"#000000", mode, parsed);
+        Check(mode == etm::BorderMode::Custom && parsed == RGB(0, 0, 0),
+              "ParseBorderColorSetting treats black as a valid custom border");
+        etm::ParseBorderColorSetting(L"#00Z123", mode, parsed);
+        Check(mode == etm::BorderMode::Hidden && parsed == CLR_INVALID,
+              "ParseBorderColorSetting falls back to Hidden on invalid values");
+    }
+    for (auto mode : {etm::BorderMode::Native, etm::BorderMode::Hidden,
+                      etm::BorderMode::Custom, etm::BorderMode::Accent}) {
+        etm::g_settings.borderMode = mode;
+        etm::g_settings.borderColor = mode == etm::BorderMode::Custom ? RGB(255, 106, 0) : CLR_INVALID;
+        const bool suppress = mode != etm::BorderMode::Native;
         GdiFlush();
         centerPixel() = 0x7f112233;
         bool cleared = etm::ClearBackground(popup->palette, image.dc,
             MENU_POPUPBORDERS, 0, &row, nullptr);
         GdiFlush();
-        Check(cleared == hide && centerPixel() == (hide ? 0 : 0x7f112233),
-              "theme border clearing respects the hide border setting on a scoped DC");
+        Check(cleared == suppress && centerPixel() == (suppress ? 0 : 0x7f112233),
+              "theme border clearing suppresses inner border for hidden and custom modes");
     }
-    etm::g_settings.hideMenuBorder = savedBorder;
+    etm::g_settings.borderMode = savedBorderMode;
+    etm::g_settings.borderColor = savedBorderColor;
     scope->uahPaint = previousPaint;
     popup->dark = savedDark;
     etm::g_settings.highlightColor = savedColor;
@@ -1666,17 +1700,17 @@ void CheckAlpha(HWND owner) {
     Check(pixels[0] == 0 && pixels[width*height-1] == 0 && pixels[10*width+10] == 0x7f112233,
           "border clearing preserves every tested client-area pixel");
     RECT printedOuter{}, printedClient{};
-    bool originalHide = etm::g_settings.hideMenuBorder;
+    auto originalBorder = etm::g_settings.borderMode;
     if (etm::GetBorderRects(popup->hwnd, printedOuter, printedClient) &&
         printedOuter.right <= width && printedOuter.bottom <= height) {
         for (int i = 0; i < width*height; ++i) pixels[i] = 0x7f112233;
-        etm::g_settings.hideMenuBorder = false;
+        etm::g_settings.borderMode = etm::BorderMode::Native;
         SendMessageW(popup->hwnd, WM_PRINT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_NONCLIENT);
         GdiFlush();
         DWORD savedClient[width*height];
         memcpy(savedClient, pixels, sizeof(savedClient));
         for (int i = 0; i < width*height; ++i) pixels[i] = 0x7f112233;
-        etm::g_settings.hideMenuBorder = true;
+        etm::g_settings.borderMode = etm::BorderMode::Hidden;
         SendMessageW(popup->hwnd, WM_PRINT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT | PRF_NONCLIENT);
         GdiFlush();
         bool preserved = true, cleared = true;
@@ -1688,7 +1722,7 @@ void CheckAlpha(HWND owner) {
         }
         Check(preserved && cleared, "WM_PRINT hides only the frame and preserves captured client content");
     }
-    etm::g_settings.hideMenuBorder = originalHide;
+    etm::g_settings.borderMode = originalBorder;
     scope->drawingItem = oldItem;
     popup->dark = oldDark;
     scope->paintingWindow = oldPainting;
@@ -1734,8 +1768,8 @@ void ShowTestMenu(HWND owner, HMENU menu, bool active, bool select = false, bool
     }
     if (active && !auditBorderRestore) {
         for (unsigned i = 0; i < backdropTraceCount; ++i)
-            Check(backdropTraces[i].borderWrites == (etm::g_settings.hideMenuBorder ? 1u : 0u) + backdropTraces[i].lateBorderWrites,
-                  "border attribute is changed only when border hiding is enabled");
+            Check(backdropTraces[i].borderWrites == (etm::g_settings.SuppressNativeBorder() ? 1u : 0u) + backdropTraces[i].lateBorderWrites,
+                  "border attribute is changed only when custom/hidden border mode is active");
     }
     Check(etm::t_scope == nullptr, "tracking scope and thread callback cleaned up");
     Check(activeOwnerSubclasses == 0, "temporary owner and popup subclasses removed after tracking");
@@ -1783,8 +1817,8 @@ void CALLBACK SampleScrollMenu(HWND owner, UINT, UINT_PTR timer, DWORD) {
         RECT bounds{};
         Check(GetWindowRect(popup, &bounds) &&
               (ColorDistance(GetPixel(screen, bounds.left, middle), gutter) < 55) ==
-                  etm::g_settings.hideMenuBorder,
-              "the scrollbar menu's outline follows the hide border setting");
+                  (etm::g_settings.borderMode == etm::BorderMode::Hidden),
+              "the scrollbar menu's outline follows the border setting");
         bool glyph = false;
         for (int y = row.top + 2; y < row.bottom - 2 && !glyph; y += 2) {
             for (int x = row.left + padding; x < row.right - padding; x += 2) {
@@ -1821,8 +1855,8 @@ void CheckScrollMenu(HWND owner) {
     ClientToScreen(owner, &away);
     ClientToScreen(scroll, &anchor);
     SetCursorPos(away.x, away.y);
-    for (bool hide : {false, true}) {
-        etm::g_settings.hideMenuBorder = hide;
+    for (auto mode : {etm::BorderMode::Native, etm::BorderMode::Hidden}) {
+        etm::g_settings.borderMode = mode;
         scrollMenuSampled = false;
         UINT_PTR timer = SetTimer(owner, 3, 650, SampleScrollMenu);
         if (!timer) {
@@ -2037,8 +2071,8 @@ void CheckWindowMenu(HWND owner, bool caption, bool styled, bool select = false)
           styled ? "native window menu displays the selected tint"
                  : "native window menu remains usable and untinted");
     if (styled)
-        Check((windowMenuEdgeContrast < 55) == etm::g_settings.hideMenuBorder,
-              "the system menu's visible outline follows the hide border setting");
+        Check((windowMenuEdgeContrast < 55) == (etm::g_settings.borderMode == etm::BorderMode::Hidden),
+              "the system menu's visible outline follows the border setting");
     if (!select) return;
     PumpFor(5);
     Check(windowMenuHighlight, "the hovered system row uses the custom color");
@@ -2126,7 +2160,7 @@ int RunWindowMenuProbe(bool glyphsOnly) {
         Check(false, "new Explorer fixture window created");
     POINT cursor{};
     GetCursorPos(&cursor);
-    etm::g_settings.hideMenuBorder = true;
+    etm::g_settings.borderMode = etm::BorderMode::Hidden;
     const auto modes = {etm::SelectionFade::Native, etm::SelectionFade::Instant,
                         etm::SelectionFade::Replay};
     for (auto mode : modes) {
@@ -2524,7 +2558,7 @@ void CheckInfoTipFade() {
     Check(tip && GetWindowTheme(tip), "a real themed tooltip was created");
     etm::g_settings.styleFileInfoTips = true;
     etm::g_settings.theme = 1;
-    etm::g_settings.hideMenuBorder = true;
+    etm::g_settings.borderMode = etm::BorderMode::Hidden;
     etm::g_settings.tintOpacity = 40;
     etm::g_settings.lightTint = RGB(250, 227, 246);
     etm::g_detachInfoTipMessage = RegisterWindowMessageW(L"ETM.Fixture.DetachInfoTip");
@@ -2776,8 +2810,12 @@ int main(int argc, char** argv) {
         etm::g_settings.theme = 1;
         CreateWindowW(L"BUTTON", L"Open menu", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
             400, 20, 150, 28, owner, reinterpret_cast<HMENU>(1003), wc.hInstance, nullptr);
-        previewBorder = CreateWindowW(L"BUTTON", L"Hide menu border", WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
-            20, 50, 205, 24, owner, reinterpret_cast<HMENU>(1004), wc.hInstance, nullptr);
+        previewBorder = CreateWindowW(L"COMBOBOX", L"Menu border",
+            WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 20, 50, 205, 140,
+            owner, reinterpret_cast<HMENU>(1004), wc.hInstance, nullptr);
+        for (PCWSTR label : {L"Native border", L"Hide border", L"Accent border", L"Custom #FF6A00"})
+            SendMessageW(previewBorder, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(previewBorder, CB_SETCURSEL, 0, 0);
         previewCorners = CreateWindowW(L"COMBOBOX", L"Corner style",
             WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST, 240, 50, 205, 140,
             owner, reinterpret_cast<HMENU>(1005), wc.hInstance, nullptr);
@@ -2811,8 +2849,17 @@ int main(int argc, char** argv) {
     } else if (probeFrame || probeAcrylic || probeBorder || probeUnprotectedBorder) {
         emulateUnprotectedBorder = probeUnprotectedBorder;
         etm::g_settings.material = probeAcrylic ? etm::Material::Acrylic : etm::Material::SystemAcrylic;
-        etm::g_settings.hideMenuBorder = probeBorder || probeUnprotectedBorder;
+        etm::g_settings.borderMode = (probeBorder || probeUnprotectedBorder)
+            ? etm::BorderMode::Hidden : etm::BorderMode::Native;
         ShowTestMenu(owner, menu, true, true);
+        if (probeBorder) {
+            etm::g_settings.borderMode = etm::BorderMode::Custom;
+            etm::g_settings.borderColor = RGB(255, 106, 0);
+            ShowTestMenu(owner, menu, true, true);
+            etm::g_settings.borderMode = etm::BorderMode::Accent;
+            etm::g_settings.borderColor = CLR_INVALID;
+            ShowTestMenu(owner, menu, true, true);
+        }
     } else {
         ShowTestMenu(owner, menu, true, true);
         Check(sawSubmenu, "child popup independently receives acrylic");
@@ -2824,7 +2871,7 @@ int main(int argc, char** argv) {
         DWORD gdiAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
         printf("GDI handles: before=%lu after=%lu\n", gdiBefore, gdiAfter);
         Check(gdiAfter <= gdiBefore + 2, "repeated opening does not accumulate GDI handles");
-        etm::g_settings.hideMenuBorder = true;
+        etm::g_settings.borderMode = etm::BorderMode::Hidden;
         seedBorderColor = auditBorderRestore = true;
         ShowTestMenu(owner, menu, true);
         seedBorderColor = false;
@@ -2845,7 +2892,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 5; ++i) ShowTestMenu(owner, menu, true);
         DWORD hiddenAfter = GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS);
         Check(hiddenAfter <= hiddenBefore + 2, "border hiding does not accumulate GDI resources");
-        etm::g_settings.hideMenuBorder = false;
+        etm::g_settings.borderMode = etm::BorderMode::Native;
         HMENU custom = CreatePopupMenu();
         AppendMenuW(custom, MF_OWNERDRAW, 99, reinterpret_cast<PCWSTR>(1));
         Check(!etm::IsSupportedMenu(custom, owner), "unknown owner-draw rejected");

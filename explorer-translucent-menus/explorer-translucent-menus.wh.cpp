@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.6
+// @version         1.3.7
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -106,13 +106,14 @@ modified menus: **Square**, **Small rounded (`DWMWCP_ROUNDSMALL`, default)**, or
 `DWMWCP_ROUND`, matching Windows 11 XAML tooltips), and square corners when set
 to **Square**.
 
-Enable **Hide menu border** to suppress the outline on modified menus. This
-preserves menu dimensions and works with rounded or square corners. Native
-mode and Ctrl bypass retain the complete Windows appearance.
-The option also protects the outline setting from later Shell/UxTheme updates
-while the modified menu is being tracked.
-When disabled, the theme draws the native border both during the opening
-animation and on later repaints.
+**Menu border** controls the outline on modified menus and tooltips:
+`none` (default) hides the border completely, `native` keeps the Windows
+theme border, `accent` uses the Windows system accent color, and `#RRGGBB`
+(for example, `#FF6A00`) draws a custom DWM border color. Non-native modes
+suppress the inner GDI/UxTheme outline so there is no double border, preserve
+menu dimensions, work with rounded or square corners, and protect the DWM
+border attribute from later Shell/UxTheme updates while the menu is tracked.
+Native mode and Ctrl bypass retain the complete Windows appearance.
 
 Enable **Apply material to title bar menu** to also style File Explorer's
 window menu, opened by right-clicking the title bar or pressing `Alt+Space`.
@@ -368,11 +369,11 @@ This implementation is distributed under GPL-3.0-or-later.
   - none: 直角
   - small: 小圆角（DWMWCP_ROUNDSMALL）
   - round: 大圆角（DWMWCP_ROUND）
-- hideMenuBorder: true
-  $name: Hide menu border
-  $name:zh-CN: 隐藏菜单边框
-  $description: Suppress the outline on modified menus and tooltips without changing their size.
-  $description:zh-CN: 隐藏已修改菜单和 Tooltip 的外边框，且不改变其尺寸。
+- borderColor: none
+  $name: Menu border
+  $name:zh-CN: 菜单边框
+  $description: "none to hide the border, native to keep the Windows border, accent for the Windows accent color, or #RRGGBB for a custom DWM border color. Applies to modified menus and tooltips."
+  $description:zh-CN: "填写 none 隐藏边框，native 保留 Windows 原生边框，accent 使用 Windows 系统强调色，或填写 #RRGGBB 使用自定义 DWM 边框颜色。适用于已修改的菜单和 Tooltip。"
 - styleWindowMenu: true
   $name: Apply material to title bar menu
   $name:zh-CN: 对标题栏菜单应用材质
@@ -545,6 +546,31 @@ void ParseHighlightColorSetting(PCWSTR value, COLORREF& color, bool& useAccent) 
     color = ParseRgbColor(value, CLR_INVALID);
 }
 
+enum class BorderMode { Native, Hidden, Custom, Accent };
+
+void ParseBorderColorSetting(PCWSTR value, BorderMode& mode, COLORREF& color) {
+    color = CLR_INVALID;
+    if (!value || !*value || !_wcsicmp(value, L"none")) {
+        mode = BorderMode::Hidden;
+        return;
+    }
+    if (!_wcsicmp(value, L"native")) {
+        mode = BorderMode::Native;
+        return;
+    }
+    if (!_wcsicmp(value, L"accent")) {
+        mode = BorderMode::Accent;
+        return;
+    }
+    COLORREF parsed = ParseRgbColor(value, CLR_INVALID);
+    if (parsed != CLR_INVALID) {
+        mode = BorderMode::Custom;
+        color = parsed;
+        return;
+    }
+    mode = BorderMode::Hidden;
+}
+
 struct Settings {
     CornerStyle cornerStyle = CornerStyle::Small;
     bool ctrlBypass;
@@ -561,13 +587,15 @@ struct Settings {
     int highlightInset = 0;
     bool repairIcons = true;
     bool removeIconBackground = true;
-    bool hideMenuBorder = false;
+    BorderMode borderMode = BorderMode::Native;
+    COLORREF borderColor = CLR_INVALID;
     bool styleWindowMenu = false;
     bool styleFileInfoTips = false;
     bool styleNavigationTooltips = false;
     bool styleStatusBarTooltips = false;
     SelectionFade selectionFade = SelectionFade::Replay;
 
+    bool SuppressNativeBorder() const { return borderMode != BorderMode::Native; }
     bool MatchMenuForeground() const { return matchMenuForeground && theme != 0; }
     bool StyleTooltips() const {
         return styleFileInfoTips || styleNavigationTooltips || styleStatusBarTooltips;
@@ -708,6 +736,7 @@ struct Backdrop {
     DWORD oldCorner;
     BOOL oldDark;
     COLORREF oldBorderColor;
+    COLORREF appliedBorderColor;
     bool haveBorderColor;
     bool borderColorChanged;
     AccentPolicy oldAccent;
@@ -1315,7 +1344,7 @@ bool ReadBackdrop(Backdrop& backdrop) {
     backdrop.haveDark = SUCCEEDED(DwmGetWindowAttribute(
         hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &backdrop.oldDark,
         sizeof(backdrop.oldDark)));
-    if (g_settings.hideMenuBorder)
+    if (g_settings.SuppressNativeBorder())
         backdrop.haveBorderColor = SUCCEEDED(DwmGetWindowAttribute(
             hwnd, DWMWA_BORDER_COLOR, &backdrop.oldBorderColor,
             sizeof(backdrop.oldBorderColor)));
@@ -1472,13 +1501,23 @@ bool ApplyBackdrop(Backdrop& popup, bool tooltip = false) {
             L"Corner hwnd=%p: previous value unreadable; keeping native state",
             popup.hwnd);
     }
-    if (g_settings.hideMenuBorder) {
+    if (g_settings.SuppressNativeBorder()) {
         COLORREF border = DWMWA_COLOR_NONE;
+        PCWSTR action = L"hide";
+        if (g_settings.borderMode == BorderMode::Custom) {
+            border = g_settings.borderColor;
+            action = L"custom";
+        } else if (g_settings.borderMode == BorderMode::Accent) {
+            COLORREF accent = SystemAccentColor();
+            border = accent != CLR_INVALID ? accent : DWMWA_COLOR_DEFAULT;
+            action = L"accent";
+        }
+        popup.appliedBorderColor = border;
         HRESULT borderResult = DwmSetWindowAttribute(
             popup.hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
         popup.borderColorChanged = SUCCEEDED(borderResult);
-        ETM_LOG(L"Border hwnd=%p action=hide hr=0x%08lx", popup.hwnd,
-                borderResult);
+        ETM_LOG(L"Border hwnd=%p action=%s color=0x%08lx hr=0x%08lx",
+                popup.hwnd, action, border, borderResult);
     } else {
         ETM_LOG(L"Border hwnd=%p action=keep-native", popup.hwnd);
     }
@@ -1890,10 +1929,10 @@ struct MenuScope {
         }
         popup.active = true;  // Commit only a complete, live popup.
         ETM_LOG(
-            L"Prepared hwnd=%p menu=%p material=%s hideBorder=%d "
+            L"Prepared hwnd=%p menu=%p material=%s borderMode=%d "
             L"borderApplied=%d",
             hwnd, popup.menu, MaterialName(g_settings.material),
-            g_settings.hideMenuBorder, popup.borderColorChanged);
+            static_cast<int>(g_settings.borderMode), popup.borderColorChanged);
     }
 
     void PrepareMenu(HMENU menu) {
@@ -1985,15 +2024,15 @@ HRESULT WINAPI DwmSetWindowAttributeHook(HWND hwnd,
     // post-layout preparation, including when showing a child. Protect only an
     // already modified HWND; native/bypassed/unsupported menus pass through.
     if (popup && attribute == DWMWA_BORDER_COLOR &&
-        size == sizeof(COLORREF) && g_settings.hideMenuBorder) {
-        COLORREF hidden = DWMWA_COLOR_NONE;
+        size == sizeof(COLORREF) && g_settings.SuppressNativeBorder()) {
+        COLORREF border = popup->appliedBorderColor;
         HRESULT result =
-            g_dwmSetWindowAttribute(hwnd, attribute, &hidden, size);
+            g_dwmSetWindowAttribute(hwnd, attribute, &border, size);
         if (SUCCEEDED(result))
             popup->borderColorChanged = true;
         if (!popup->applying)
             ETM_LOG(L"Border hwnd=%p action=protect effective=0x%08lx hr=0x%08lx",
-                    hwnd, hidden, result);
+                    hwnd, border, result);
         return result;
     }
     if (popup && attribute == DWMWA_WINDOW_CORNER_PREFERENCE &&
@@ -2225,7 +2264,7 @@ LRESULT CALLBACK MenuPopupSubclass(HWND hwnd,
             // UAH paints the outline independently of DWM. Otherwise leave
             // that draw native, including on the opening frame's memory DC.
             if (message == kUahNcPaintMenuPopup) {
-                if (g_settings.hideMenuBorder)
+                if (g_settings.SuppressNativeBorder())
                     return TRUE;
                 return DefSubclassProc(hwnd, message, wParam, lParam);
             }
@@ -2252,10 +2291,10 @@ LRESULT CALLBACK MenuPopupSubclass(HWND hwnd,
             return result;
         }
     }
-    if (message == WM_NCPAINT && popup->active && g_settings.hideMenuBorder &&
+    if (message == WM_NCPAINT && popup->active && g_settings.SuppressNativeBorder() &&
         PaintBorderlessFrame(hwnd, wParam))
         return 0;
-    if (message == WM_PRINT && popup->active && g_settings.hideMenuBorder &&
+    if (message == WM_PRINT && popup->active && g_settings.SuppressNativeBorder() &&
         (lParam & PRF_NONCLIENT)) {
         LRESULT result = DefSubclassProc(hwnd, message, wParam, lParam);
         RECT outer{}, client{};
@@ -2638,7 +2677,7 @@ bool ClearBackground(HTHEME theme,
         case MENU_POPUPGUTTER:
             break;
         case MENU_POPUPBORDERS:
-            if (!g_settings.hideMenuBorder)
+            if (!g_settings.SuppressNativeBorder())
                 return false;
             break;
         case MENU_POPUPITEM:
@@ -2694,7 +2733,7 @@ bool PaintInfoTipBackground(HTHEME theme, HDC dc, int part, int state,
             return false;
     }
     RECT area = *rect;
-    if (!g_settings.hideMenuBorder) {
+    if (!g_settings.SuppressNativeBorder()) {
         // The standard tooltip theme is an image with a one-pixel outline.
         // DTBG_OMITCONTENT still draws its opaque center. Keep only the edge.
         InflateRect(&area, -1, -1);
@@ -3921,7 +3960,9 @@ BOOL Wh_ModInit() {
         Wh_GetIntSetting(L"removeIconBackground") != 0;
     g_settings.cornerStyle = ParseCornerStyle(
         WindhawkUtils::StringSetting::make(L"cornerStyle"));
-    g_settings.hideMenuBorder = Wh_GetIntSetting(L"hideMenuBorder") != 0;
+    ParseBorderColorSetting(
+        WindhawkUtils::StringSetting::make(L"borderColor"),
+        g_settings.borderMode, g_settings.borderColor);
     g_settings.styleWindowMenu = Wh_GetIntSetting(L"styleWindowMenu") != 0;
     g_settings.styleFileInfoTips = Wh_GetIntSetting(L"styleFileInfoTips") != 0;
     g_settings.styleNavigationTooltips = Wh_GetIntSetting(L"styleNavigationTooltips") != 0;
