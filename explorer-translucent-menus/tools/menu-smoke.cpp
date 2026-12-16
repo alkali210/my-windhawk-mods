@@ -1625,6 +1625,112 @@ void CheckHighlightGeometry(HWND) {
     }
     etm::g_settings.borderMode = savedBorderMode;
     etm::g_settings.borderColor = savedBorderColor;
+
+    // Verify hot-reload classification, atomic apply, and immediate render effect.
+    {
+        etm::Settings base{};
+        base.material = etm::Material::Acrylic;
+        base.theme = 1;
+        base.matchMenuForeground = true;
+        base.styleFileInfoTips = true;
+        base.styleWindowMenu = false;
+
+        etm::Settings hot = base;
+        hot.material = etm::Material::Mica;
+        hot.tintOpacity = 72;
+        hot.lightTint = RGB(220, 230, 240);
+        hot.darkTint = RGB(18, 24, 30);
+        hot.theme = 2;  // Light -> Dark keeps MatchMenuForeground() == true.
+        hot.highlightOpacity = 60;
+        hot.highlightColor = RGB(0x20, 0x80, 0xe0);
+        hot.highlightUseAccent = true;
+        hot.highlightRadius = 8;
+        hot.highlightInset = 2;
+        hot.alignUahHighlight = true;
+        hot.selectionFade = etm::SelectionFade::Instant;
+        hot.selectionFadeDuration = 180;
+        hot.cornerStyle = etm::CornerStyle::Round;
+        hot.borderMode = etm::BorderMode::Custom;
+        hot.borderColor = RGB(0xff, 0x6a, 0x00);
+        hot.repairIcons = false;
+        hot.removeIconBackground = false;
+        hot.ctrlBypass = true;
+        hot.styleStatusBarTooltips = true;  // StyleTooltips() remains true.
+        Check(!etm::NeedsFullReload(base, hot),
+              "appearance, color, opacity, material, and secondary tooltip changes hot-update");
+
+        etm::Settings autoNoMatch = base;
+        autoNoMatch.matchMenuForeground = false;
+        autoNoMatch.theme = 0;
+        etm::Settings darkNoMatch = autoNoMatch;
+        darkNoMatch.theme = 2;
+        Check(!etm::NeedsFullReload(autoNoMatch, darkNoMatch),
+              "theme change without foreground-matching hooks hot-updates");
+
+        etm::Settings nativeA = base;
+        nativeA.material = etm::Material::Native;
+        etm::Settings nativeB = nativeA;
+        nativeB.tintOpacity = 90;
+        nativeB.styleWindowMenu = true;
+        Check(!etm::NeedsFullReload(nativeA, nativeB),
+              "changes while staying in Native mode do not force reload");
+        Check(etm::NeedsFullReload(base, nativeA) &&
+              etm::NeedsFullReload(nativeA, base),
+              "entering or leaving Native mode requires full reload");
+
+        etm::Settings flipMatch = base;
+        flipMatch.theme = 0;  // MatchMenuForeground flips true -> false.
+        Check(etm::NeedsFullReload(base, flipMatch) &&
+              etm::NeedsFullReload(flipMatch, base),
+              "changing MatchMenuForeground hook requirement triggers reload");
+
+        etm::Settings flipWindowMenu = base;
+        flipWindowMenu.styleWindowMenu = true;
+        Check(etm::NeedsFullReload(base, flipWindowMenu),
+              "toggling styleWindowMenu requires full reload");
+
+        etm::Settings disableAllTooltips = base;
+        disableAllTooltips.styleFileInfoTips = false;
+        Check(etm::NeedsFullReload(base, disableAllTooltips) &&
+              etm::NeedsFullReload(disableAllTooltips, base),
+              "enabling or disabling all tooltip hooks requires full reload");
+
+        auto savedComp = etm::g_setComposition;
+        etm::g_setComposition = nullptr;
+        etm::Settings micaBase = base;
+        micaBase.material = etm::Material::Mica;
+        Check(etm::NeedsFullReload(micaBase, base),
+              "switching to composition material without export requires reload");
+        etm::g_setComposition = savedComp;
+
+        etm::Settings savedAll = etm::ReadSettings();
+        etm::g_settings = base;
+        etm::Settings liveHot = base;
+        liveHot.highlightOpacity = 80;
+        liveHot.highlightColor = RGB(0x10, 0xaa, 0x40);
+        liveHot.highlightUseAccent = false;
+        liveHot.highlightRadius = 0;
+        liveHot.highlightInset = 0;
+        Check(etm::ApplyHotSettings(liveHot),
+              "ApplyHotSettings applies hot-updatable settings in place");
+        etm::Settings observed = etm::ReadSettings();
+        Check(observed.highlightColor == RGB(0x10, 0xaa, 0x40) &&
+              observed.highlightOpacity == 80,
+              "ReadSettings immediately observes hot-updated values");
+        Check(etm::DrawHighlight(*popup, image.dc, &row, nullptr) &&
+              (GdiFlush(), centerPixel() == 0xcc0d8833),
+              "DrawHighlight immediately renders hot-updated highlight color and opacity");
+
+        etm::Settings needsReload = liveHot;
+        needsReload.styleWindowMenu = true;
+        needsReload.highlightColor = RGB(0xff, 0x00, 0x00);
+        Check(!etm::ApplyHotSettings(needsReload) &&
+              etm::ReadSettings().highlightColor == RGB(0x10, 0xaa, 0x40),
+              "ApplyHotSettings rejects reload-requiring changes without mutating state");
+
+        etm::g_settings = savedAll;
+    }
+
     scope->uahPaint = previousPaint;
     popup->dark = savedDark;
     etm::g_settings.highlightColor = savedColor;
