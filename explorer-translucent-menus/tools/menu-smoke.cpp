@@ -1422,21 +1422,45 @@ void CheckHighlightGeometry(HWND) {
     Check(transparent, "an inset consuming the row produces no highlight");
     auto centerPixel = [&]() -> DWORD& { return pixels[(height / 2) * width + width / 2]; };
     COLORREF savedColor = etm::g_settings.highlightColor;
+    bool savedUseAccent = etm::g_settings.highlightUseAccent;
     bool savedDark = popup->dark;
+    COLORREF savedPopupAccent = popup->accentColor;
+    bool savedPopupHaveAccent = popup->haveAccentColor;
     popup->dark = false;
-    etm::g_settings.highlightColor = etm::ParseRgbColor(L"auto", CLR_INVALID);
-    Check(draw(4, 0) && centerPixel() == 0xcc005498,
+    etm::ParseHighlightColorSetting(L"auto", etm::g_settings.highlightColor,
+                                    etm::g_settings.highlightUseAccent);
+    Check(!etm::g_settings.highlightUseAccent && draw(4, 0) && centerPixel() == 0xcc005498,
           "auto keeps the default light highlight");
     popup->dark = true;
-    etm::g_settings.highlightColor = etm::ParseRgbColor(L"#00Z123", CLR_INVALID);
-    Check(draw(4, 0) && centerPixel() == 0xcc669acc,
+    etm::ParseHighlightColorSetting(L"#00Z123", etm::g_settings.highlightColor,
+                                    etm::g_settings.highlightUseAccent);
+    Check(!etm::g_settings.highlightUseAccent && draw(4, 0) && centerPixel() == 0xcc669acc,
           "invalid hex falls back to the default dark highlight");
-    etm::g_settings.highlightColor = etm::ParseRgbColor(L"#fF6a00", CLR_INVALID);
-    Check(draw(4, 0) && centerPixel() == 0xcccc5500,
+    etm::ParseHighlightColorSetting(L"#fF6a00", etm::g_settings.highlightColor,
+                                    etm::g_settings.highlightUseAccent);
+    Check(!etm::g_settings.highlightUseAccent && draw(4, 0) && centerPixel() == 0xcccc5500,
           "custom RGB is drawn with the configured opacity");
-    etm::g_settings.highlightColor = etm::ParseRgbColor(L"#000000", CLR_INVALID);
-    Check(draw(4, 0) && centerPixel() == 0xcc000000,
+    etm::ParseHighlightColorSetting(L"#000000", etm::g_settings.highlightColor,
+                                    etm::g_settings.highlightUseAccent);
+    Check(!etm::g_settings.highlightUseAccent && draw(4, 0) && centerPixel() == 0xcc000000,
           "black is a valid custom highlight, not the default");
+    etm::ParseHighlightColorSetting(L"ACCENT", etm::g_settings.highlightColor,
+                                    etm::g_settings.highlightUseAccent);
+    popup->haveAccentColor = true;
+    popup->accentColor = RGB(0x00, 0xaa, 0xff);
+    Check(etm::g_settings.highlightUseAccent && draw(4, 0) && centerPixel() == 0xcc0088cc,
+          "accent mode draws the resolved system accent color with configured opacity");
+    popup->accentColor = CLR_INVALID;
+    Check(draw(4, 0) && centerPixel() == 0xcc669acc,
+          "accent mode falls back to default theme color when accent is unavailable");
+    popup->haveAccentColor = false;
+    COLORREF liveAccent = etm::SystemAccentColor();
+    Check(liveAccent != CLR_INVALID && draw(4, 0) &&
+          popup->haveAccentColor && popup->accentColor == liveAccent,
+          "accent mode resolves and caches the live Windows accent color");
+    etm::g_settings.highlightUseAccent = savedUseAccent;
+    popup->accentColor = savedPopupAccent;
+    popup->haveAccentColor = savedPopupHaveAccent;
 
     // Exercise the selected-item paint used by native menus during an offscreen
     // draw, without depending on Windows choosing to animate this opening.

@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.5
+// @version         1.3.6
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -86,9 +86,10 @@ Menu item icons are not recolored.
 
 ## Hover highlight
 
-**Hover highlight color** accepts `#RRGGBB` (for example, `#FF6A00`).
-The default `auto` keeps the existing light and dark colors; invalid values
-also use those colors. Opacity is adjustable separately.
+**Hover highlight color** accepts `#RRGGBB` (for example, `#FF6A00`),
+`accent` to follow the Windows system accent color, or `auto` (default) to keep
+the existing light and dark colors; invalid values also use those colors.
+Opacity is adjustable separately.
 The corner radius and inset are measured in device-independent pixels (DIP).
 These settings have no effect when highlight opacity is 0 (native highlight).
 
@@ -327,8 +328,8 @@ This implementation is distributed under GPL-3.0-or-later.
     - highlightColor: auto
       $name: Hover highlight color
       $name:zh-CN: 悬停高亮颜色
-      $description: "#RRGGBB for both themes, or auto for the default light and dark colors. Applies only to the custom highlight."
-      $description:zh-CN: "同时用于浅色和深色主题的 #RRGGBB 颜色值，或填写 auto 使用默认的浅色和深色颜色。仅适用于自定义高亮。"
+      $description: "#RRGGBB for both themes, accent for the Windows accent color, or auto for the default light and dark colors. Applies only to the custom highlight."
+      $description:zh-CN: "同时用于浅色和深色主题的 #RRGGBB 颜色值，填写 accent 使用 Windows 系统强调色，或填写 auto 使用默认的浅色和深色颜色。仅适用于自定义高亮。"
     - highlightRadius: 4
       $name: Hover highlight corner radius
       $name:zh-CN: 悬停高亮圆角半径
@@ -534,6 +535,16 @@ COLORREF ParseRgbColor(PCWSTR value, COLORREF fallback) {
     return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
 }
 
+void ParseHighlightColorSetting(PCWSTR value, COLORREF& color, bool& useAccent) {
+    if (value && !_wcsicmp(value, L"accent")) {
+        color = CLR_INVALID;
+        useAccent = true;
+        return;
+    }
+    useAccent = false;
+    color = ParseRgbColor(value, CLR_INVALID);
+}
+
 struct Settings {
     CornerStyle cornerStyle = CornerStyle::Small;
     bool ctrlBypass;
@@ -545,6 +556,7 @@ struct Settings {
     bool matchMenuForeground = true;
     int highlightOpacity = 28;
     COLORREF highlightColor = CLR_INVALID;  // Default color for the popup theme.
+    bool highlightUseAccent = false;
     int highlightRadius = 4;
     int highlightInset = 0;
     bool repairIcons = true;
@@ -722,6 +734,8 @@ struct Popup : Backdrop {
     UINT windowMenuRowId;
     SelectionReplay* clickReplay;
     UINT replayPosition;
+    COLORREF accentColor;
+    bool haveAccentColor;
 };
 
 // Replay helpers preserve last error. Capture runs on the popup's owning
@@ -1234,6 +1248,31 @@ bool SystemUsesDarkMenus() {
 
 bool UsesDarkMenus() {
     return g_settings.theme ? g_settings.theme == 2 : SystemUsesDarkMenus();
+}
+
+COLORREF SystemAccentColor() {
+    SelectionReplayErrorGuard errorGuard;
+    auto readRegistryColor = [](PCWSTR subkey, PCWSTR name, COLORREF& out) {
+        DWORD value = 0;
+        DWORD size = sizeof(value);
+        if (RegGetValueW(HKEY_CURRENT_USER, subkey, name, RRF_RT_REG_DWORD,
+                         nullptr, &value, &size) != ERROR_SUCCESS)
+            return false;
+        out = static_cast<COLORREF>(value & 0x00ffffff);
+        return true;
+    };
+    COLORREF color = CLR_INVALID;
+    if (readRegistryColor(L"Software\\Microsoft\\Windows\\DWM",
+                          L"AccentColor", color) ||
+        readRegistryColor(
+            L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent",
+            L"AccentColorMenu", color))
+        return color;
+    DWORD argb = 0;
+    BOOL opaque = FALSE;
+    if (SUCCEEDED(DwmGetColorizationColor(&argb, &opaque)))
+        return RGB((argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+    return CLR_INVALID;
 }
 
 // Only recognize the shell's own owner-draw PROPERTY. Never dereference its
@@ -1797,6 +1836,10 @@ struct MenuScope {
         popup.menu = menu;
         popup.oldBrush = info.hbrBack;
         popup.dark = UsesDarkMenus();
+        if (g_settings.highlightUseAccent) {
+            popup.accentColor = SystemAccentColor();
+            popup.haveAccentColor = true;
+        }
         ETM_LOG(
             L"Preparing hwnd=%p menu=%p material=%s theme=%s shellOwnerDraw=%d",
             hwnd, popup.menu, MaterialName(g_settings.material),
@@ -2505,6 +2548,13 @@ bool DrawHighlight(Popup& popup, HDC dc, const RECT* rect, const RECT* clip) {
             GetHighlightGeometry(width, height, GetDpiForWindow(popup.hwnd));
         int opacity = ClampPercent(g_settings.highlightOpacity);
         COLORREF color = g_settings.highlightColor;
+        if (g_settings.highlightUseAccent) {
+            if (!popup.haveAccentColor) {
+                popup.accentColor = SystemAccentColor();
+                popup.haveAccentColor = true;
+            }
+            color = popup.accentColor;
+        }
         if (color == CLR_INVALID)
             color = popup.dark ? RGB(128, 192, 255) : RGB(0, 105, 190);
         for (int y = 0; y < height; ++y)
@@ -3857,8 +3907,9 @@ BOOL Wh_ModInit() {
         Wh_GetIntSetting(L"materialsAndTint.matchMenuForeground") != 0;
     g_settings.highlightOpacity =
         ClampPercent(Wh_GetIntSetting(L"hoverHighlight.highlightOpacity"));
-    g_settings.highlightColor = ParseRgbColor(
-        WindhawkUtils::StringSetting::make(L"hoverHighlight.highlightColor"), CLR_INVALID);
+    ParseHighlightColorSetting(
+        WindhawkUtils::StringSetting::make(L"hoverHighlight.highlightColor"),
+        g_settings.highlightColor, g_settings.highlightUseAccent);
     int highlightRadius = Wh_GetIntSetting(L"hoverHighlight.highlightRadius");
     int highlightInset = Wh_GetIntSetting(L"hoverHighlight.highlightInset");
     g_settings.highlightRadius = highlightRadius < 0 ? 0 : highlightRadius;

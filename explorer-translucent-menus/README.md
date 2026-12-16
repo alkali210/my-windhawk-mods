@@ -60,9 +60,10 @@ Menu item icons are not recolored.
 
 ## Hover highlight
 
-**Hover highlight color** accepts `#RRGGBB` (for example, `#FF6A00`).
-The default `auto` keeps the existing light and dark colors; invalid values
-also use those colors. Opacity is adjustable separately.
+**Hover highlight color** accepts `#RRGGBB` (for example, `#FF6A00`),
+`accent` to follow the Windows system accent color, or `auto` (default) to keep
+the existing light and dark colors; invalid values also use those colors.
+Opacity is adjustable separately.
 The corner radius and inset are measured in device-independent pixels (DIP).
 These settings have no effect when highlight opacity is 0 (native highlight).
 
