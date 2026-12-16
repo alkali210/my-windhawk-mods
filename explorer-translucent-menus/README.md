@@ -65,6 +65,9 @@ Menu item icons are not recolored.
 the existing light and dark colors; invalid values also use those colors.
 Opacity is adjustable separately.
 The corner radius and inset are measured in device-independent pixels (DIP).
+Enable **Align classic menu highlight margins** to expand the hover highlight
+horizontally to the full item row on native Win32/UAH menus (such as the title
+bar menu) so left and right margins match the top and bottom edges.
 These settings have no effect when highlight opacity is 0 (native highlight).
 
 When upgrading from a version without these groups, re-enter any custom

@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.9
+// @version         1.3.10
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -91,6 +91,9 @@ Menu item icons are not recolored.
 the existing light and dark colors; invalid values also use those colors.
 Opacity is adjustable separately.
 The corner radius and inset are measured in device-independent pixels (DIP).
+Enable **Align classic menu highlight margins** to expand the hover highlight
+horizontally to the full item row on native Win32/UAH menus (such as the title
+bar menu) so left and right margins match the top and bottom edges.
 These settings have no effect when highlight opacity is 0 (native highlight).
 
 When upgrading from a version without these groups, re-enter any custom
@@ -341,6 +344,11 @@ This implementation is distributed under GPL-3.0-or-later.
       $name:zh-CN: 悬停高亮内边距
       $description: Non-negative DIP on all sides, scaled with display DPI. A large inset can hide the highlight.
       $description:zh-CN: 四周的非负 DIP 值，随显示器 DPI 缩放。过大的内边距可能会隐藏高亮。
+    - alignUahHighlight: true
+      $name: Align classic menu highlight margins
+      $name:zh-CN: 对齐经典菜单悬停高亮边距
+      $description: Expand the hover highlight horizontally on native Win32 menus (such as the title bar menu) so left and right margins match the top and bottom edges.
+      $description:zh-CN: 在原生 Win32 菜单（例如标题栏菜单）上水平扩展悬停高亮，使左右边距与上下边距对齐。
     - selectionFade: replay
       $name: Menu item click animation
       $name:zh-CN: 菜单项点击动画
@@ -605,6 +613,7 @@ struct Settings {
     bool highlightUseAccent = false;
     int highlightRadius = 4;
     int highlightInset = 0;
+    bool alignUahHighlight = false;
     bool repairIcons = true;
     bool removeIconBackground = true;
     BorderMode borderMode = BorderMode::Native;
@@ -2723,19 +2732,39 @@ bool DrawHighlight(Popup& popup, HDC dc, const RECT* rect, const RECT* clip) {
     return SUCCEEDED(end);
 }
 
+RECT AdjustUahItemRect(HDC dc, const RECT& rect) {
+    if (!g_settings.alignUahHighlight || !g_settings.highlightOpacity ||
+        !t_scope || !t_scope->uahPaint)
+        return rect;
+    const auto* uah = t_scope->uahPaint;
+    if (uah->dc != dc || !uah->item)
+        return rect;
+    const RECT& item = uah->item->rcItem;
+    if (IsRectEmpty(&item) ||
+        rect.left < item.left || rect.right > item.right ||
+        rect.top < item.top || rect.bottom > item.bottom)
+        return rect;
+    return {item.left, rect.top, item.right, rect.bottom};
+}
+
 bool PaintHotItem(HTHEME theme,
                   HDC dc,
                   int part,
                   int state,
                   const RECT* rect,
                   const RECT* clip) {
+    if (!rect || IsRectEmpty(rect))
+        return false;
     bool keyboardFocus = part == kPopupItemKeyboardFocus;
     if (!keyboardFocus &&
         ((part != MENU_POPUPITEM && part != kPopupItemFocusable) ||
          (state != MPI_HOT && state != MPI_DISABLEDHOT)))
         return false;
     Popup* popup = DrawingPopup(theme, dc);
-    return popup && DrawHighlight(*popup, dc, rect, clip);
+    if (!popup)
+        return false;
+    RECT target = AdjustUahItemRect(dc, *rect);
+    return DrawHighlight(*popup, dc, &target, clip);
 }
 
 bool ClearBackground(HTHEME theme,
@@ -2766,8 +2795,10 @@ bool ClearBackground(HTHEME theme,
     Popup* popup = DrawingPopup(theme, dc);
     if (!popup)
         return false;
-    RECT area = *rect;
-    if (clip && !IntersectRect(&area, rect, clip))
+    RECT area = (part == MENU_POPUPITEM || part == kPopupItemFocusable)
+                    ? AdjustUahItemRect(dc, *rect)
+                    : *rect;
+    if (clip && !IntersectRect(&area, &area, clip))
         return true;
     // BLACKNESS writes zero-alpha pixels to a composited GDI menu surface.
     return PatBlt(dc, area.left, area.top, area.right - area.left,
@@ -4027,6 +4058,8 @@ BOOL Wh_ModInit() {
     int highlightInset = Wh_GetIntSetting(L"hoverHighlight.highlightInset");
     g_settings.highlightRadius = highlightRadius < 0 ? 0 : highlightRadius;
     g_settings.highlightInset = highlightInset < 0 ? 0 : highlightInset;
+    g_settings.alignUahHighlight =
+        Wh_GetIntSetting(L"hoverHighlight.alignUahHighlight") != 0;
     g_settings.selectionFade = ParseSelectionFade(
         WindhawkUtils::StringSetting::make(L"hoverHighlight.selectionFade"));
     g_settings.selectionFadeDuration = ParseSelectionFadeDuration(

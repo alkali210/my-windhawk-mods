@@ -1528,6 +1528,30 @@ void CheckHighlightGeometry(HWND) {
           etm::ResolveReplayHighlight(*popup, screenRow, itemId, resolved) &&
           EqualRect(&resolved, &expected),
           "native offscreen highlight resolves to the item-relative replay crop");
+    {
+        bool savedAlign = etm::g_settings.alignUahHighlight;
+        etm::g_settings.alignUahHighlight = true;
+        etm::g_settings.highlightRadius = 0;
+        etm::g_settings.highlightInset = 0;
+        memset(pixels, 0, sizeof(DWORD) * width * height);
+        RECT uahHot{5, 0, width - 5, height};
+        HRESULT alignResult = DrawThemeBackground(popup->palette, image.dc,
+            etm::kPopupItemFocusable, MPI_HOT, &uahHot, nullptr);
+        GdiFlush();
+        RECT alignedResolved{};
+        Check(SUCCEEDED(alignResult) &&
+              alpha(0, height / 2) > 0 && alpha(width - 1, height / 2) > 0 &&
+              etm::ResolveReplayHighlight(*popup, screenRow, itemId, alignedResolved) &&
+              EqualRect(&alignedResolved, &screenRow),
+              "alignUahHighlight expands UAH highlight and replay crop to full item width");
+        HRESULT clearResult = DrawThemeBackground(popup->palette, image.dc,
+            etm::kPopupItemFocusable, MPI_NORMAL, &uahHot, nullptr);
+        GdiFlush();
+        Check(SUCCEEDED(clearResult) &&
+              alpha(0, height / 2) == 0 && alpha(width - 1, height / 2) == 0,
+              "alignUahHighlight clears full expanded width on un-hover without edge ghosts");
+        etm::g_settings.alignUahHighlight = savedAlign;
+    }
     popup->replayHighlightSpace = etm::ReplayHighlightSpace::None;
     etm::g_settings.selectionFade = savedFade;
 
