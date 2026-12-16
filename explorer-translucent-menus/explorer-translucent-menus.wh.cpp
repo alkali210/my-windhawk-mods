@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.8
+// @version         1.3.9
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -424,6 +424,7 @@ This implementation is distributed under GPL-3.0-or-later.
 #include <vsstyle.h>
 #include <vssym32.h>
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cwchar>
@@ -2573,6 +2574,95 @@ void RememberReplayHighlight(Popup& popup, HDC dc, const RECT& rect) {
     popup.replayHighlightSpace = ReplayHighlightSpace::Item;
 }
 
+void FillHighlightBits(RGBQUAD* bits, int stride,
+                       const HighlightGeometry& geometry, COLORREF color,
+                       int opacity) {
+    if (geometry.Empty() || opacity <= 0)
+        return;
+    const unsigned fullAlpha = static_cast<unsigned>(opacity * 2.55f + 0.5f);
+    const RGBQUAD solidPixel{
+        static_cast<BYTE>((GetBValue(color) * fullAlpha + 127) / 255),
+        static_cast<BYTE>((GetGValue(color) * fullAlpha + 127) / 255),
+        static_cast<BYTE>((GetRValue(color) * fullAlpha + 127) / 255),
+        static_cast<BYTE>(fullAlpha)};
+    const int width = geometry.width;
+    const int height = geometry.height;
+    const float inset = geometry.inset;
+    const float radius = geometry.radius;
+
+    auto fillSpan = [](RGBQUAD* row, int x0, int x1, RGBQUAD value) {
+        for (int x = x0; x < x1; ++x)
+            row[x] = value;
+    };
+
+    if (radius == 0.0f) {
+        const int x0 = std::max(0, static_cast<int>(std::ceil(inset - 0.5f)));
+        const int x1 = std::min(width, static_cast<int>(std::ceil(width - inset - 0.5f)));
+        const int y0 = std::max(0, static_cast<int>(std::ceil(inset - 0.5f)));
+        const int y1 = std::min(height, static_cast<int>(std::ceil(height - inset - 0.5f)));
+        for (int y = y0; y < y1; ++y)
+            fillSpan(bits + y * stride, x0, x1, solidPixel);
+        return;
+    }
+
+    const float opacityScale = opacity * 2.55f;
+    const BYTE red = GetRValue(color);
+    const BYTE green = GetGValue(color);
+    const BYTE blue = GetBValue(color);
+    auto shadePixel = [&](RGBQUAD* row, int x, int y) {
+        float coverage = geometry.Coverage(x, y);
+        if (coverage <= 0.0f)
+            return;
+        if (coverage >= 1.0f) {
+            row[x] = solidPixel;
+            return;
+        }
+        unsigned alpha = static_cast<unsigned>(coverage * opacityScale + 0.5f);
+        row[x] = {
+            static_cast<BYTE>((blue * alpha + 127) / 255),
+            static_cast<BYTE>((green * alpha + 127) / 255),
+            static_cast<BYTE>((red * alpha + 127) / 255),
+            static_cast<BYTE>(alpha)};
+    };
+
+    // BPPF_ERASE already zeroed bits; skip exterior pixels and bulk-fill the
+    // interior spans where rounded-corner coverage is identically 1.
+    const int xStart = std::max(0, static_cast<int>(std::floor(inset)));
+    const int xEnd = std::min(width, static_cast<int>(std::ceil(width - inset)));
+    const int yStart = std::max(0, static_cast<int>(std::floor(inset)));
+    const int yEnd = std::min(height, static_cast<int>(std::ceil(height - inset)));
+
+    const int ySolidTop = std::min(yEnd, std::max(yStart, static_cast<int>(std::ceil(inset))));
+    const int ySolidBottom = std::max(ySolidTop, std::min(yEnd, static_cast<int>(std::floor(height - inset))));
+    const int xSolidLeft = std::min(xEnd, std::max(xStart, static_cast<int>(std::ceil(inset))));
+    const int xSolidRight = std::max(xSolidLeft, std::min(xEnd, static_cast<int>(std::floor(width - inset))));
+
+    const int yFlatTop = std::min(yEnd, std::max(yStart, static_cast<int>(std::ceil(inset + radius - 0.5f))));
+    const int yFlatBottom = std::max(yFlatTop, std::min(yEnd, static_cast<int>(std::floor(height - inset - radius + 0.5f))));
+    const int xFlatLeft = std::min(xEnd, std::max(xStart, static_cast<int>(std::ceil(inset + radius - 0.5f))));
+    const int xFlatRight = std::max(xFlatLeft, std::min(xEnd, static_cast<int>(std::floor(width - inset - radius + 0.5f))));
+
+    for (int y = yStart; y < yEnd; ++y) {
+        RGBQUAD* row = bits + y * stride;
+        if (y >= yFlatTop && y < yFlatBottom) {
+            for (int x = xStart; x < xSolidLeft; ++x)
+                shadePixel(row, x, y);
+            fillSpan(row, xSolidLeft, xSolidRight, solidPixel);
+            for (int x = xSolidRight; x < xEnd; ++x)
+                shadePixel(row, x, y);
+        } else if (y >= ySolidTop && y < ySolidBottom) {
+            for (int x = xStart; x < xFlatLeft; ++x)
+                shadePixel(row, x, y);
+            fillSpan(row, xFlatLeft, xFlatRight, solidPixel);
+            for (int x = xFlatRight; x < xEnd; ++x)
+                shadePixel(row, x, y);
+        } else {
+            for (int x = xStart; x < xEnd; ++x)
+                shadePixel(row, x, y);
+        }
+    }
+}
+
 bool DrawHighlight(Popup& popup, HDC dc, const RECT* rect, const RECT* clip) {
     if (!rect || IsRectEmpty(rect) || !g_settings.highlightOpacity)
         return false;
@@ -2615,53 +2705,18 @@ bool DrawHighlight(Popup& popup, HDC dc, const RECT* rect, const RECT* clip) {
         }
         if (color == CLR_INVALID)
             color = popup.dark ? RGB(128, 192, 255) : RGB(0, 105, 190);
-        for (int y = 0; y < height; ++y)
-            for (int x = 0; x < width; ++x) {
-                float coverage = geometry.Coverage(x, y);
-                unsigned alpha = static_cast<unsigned>(
-                    coverage * opacity *
-                        2.55f +
-                    0.5f);
-                bits[y * stride + x] = {
-                    static_cast<BYTE>((GetBValue(color) * alpha + 127) / 255),
-                    static_cast<BYTE>((GetGValue(color) * alpha + 127) / 255),
-                    static_cast<BYTE>((GetRValue(color) * alpha + 127) / 255),
-                    static_cast<BYTE>(alpha)};
-            }
+        FillHighlightBits(bits, stride, geometry, color, opacity);
     }
     if (FAILED(result)) {
         EndBufferedPaint(buffer, FALSE);
         RestoreDC(dc, saved);
         return false;
     }
-    // Keep a rollback image before the sole target-writing operation. Even a
-    // partially failed commit can then be undone without an exposed clear.
-    IconSurface backup;
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
-    void* backupBits = nullptr;
-    backup.bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS,
-                                     &backupBits, nullptr, 0);
-    backup.dc = CreateCompatibleDC(dc);
-    if (backup.bitmap && backup.dc)
-        backup.old = SelectObject(backup.dc, backup.bitmap);
-    bool captured = backupBits && backup.old && backup.old != HGDI_ERROR &&
-                    g_bitBlt(backup.dc, 0, 0, width, height, dc, rect->left,
-                             rect->top, SRCCOPY);
-    if (!captured) {
-        EndBufferedPaint(buffer, FALSE);
-        RestoreDC(dc, saved);
-        return false;
-    }
     HRESULT end = EndBufferedPaint(buffer, TRUE);
     if (FAILED(end)) {
-        BOOL restored = g_bitBlt(dc, rect->left, rect->top, width, height,
-                                 backup.dc, 0, 0, SRCCOPY);
-        ETM_LOG(L"Highlight commit failed hwnd=%p hr=0x%08lx rollback=%d",
-                popup.hwnd, end, restored);
-        if (!restored)
-            RedrawWindow(popup.hwnd, nullptr, nullptr,
-                         RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN);
+        ETM_LOG(L"Highlight commit failed hwnd=%p hr=0x%08lx", popup.hwnd, end);
+        RedrawWindow(popup.hwnd, nullptr, nullptr,
+                     RDW_INVALIDATE | RDW_ERASE | RDW_NOCHILDREN);
     } else if (g_settings.selectionFade == SelectionFade::Replay)
         RememberReplayHighlight(popup, dc, *rect);
     RestoreDC(dc, saved);

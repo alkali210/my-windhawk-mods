@@ -1427,6 +1427,43 @@ void CheckHighlightGeometry(HWND) {
     for (int i = 0; i < width * height; ++i)
         transparent = transparent && (pixels[i] >> 24) == 0;
     Check(transparent, "an inset consuming the row produces no highlight");
+    // Verify fast-path FillHighlightBits matches per-pixel Coverage bit-for-bit.
+    {
+        struct Case { int w, h; float inset, radius; int opacity; COLORREF color; };
+        constexpr Case cases[] = {
+            {64, 24, 0.0f, 0.0f, 80, RGB(0, 105, 190)},
+            {64, 24, 0.0f, 4.0f, 80, RGB(0, 105, 190)},
+            {63, 25, 2.0f, 6.0f, 45, RGB(255, 106, 0)},
+            {31, 15, 2.5f, 3.5f, 100, RGB(128, 192, 255)},
+            {31, 15, 2.5f, 0.0f, 60, RGB(128, 192, 255)},
+            {21, 11, 5.5f, 0.0f, 80, RGB(20, 40, 60)},
+            {21, 11, 0.0f, 5.5f, 33, RGB(20, 40, 60)},
+            {19, 13, 1.25f, 4.75f, 77, RGB(200, 100, 50)},
+        };
+        bool exact = true;
+        for (const auto& c : cases) {
+            const int stride = c.w + 3;
+            RGBQUAD fast[64 * 70]{};
+            RGBQUAD ref[64 * 70]{};
+            etm::HighlightGeometry g{c.w, c.h, c.inset, c.radius};
+            etm::FillHighlightBits(fast, stride, g, c.color, c.opacity);
+            for (int y = 0; y < c.h; ++y)
+                for (int x = 0; x < c.w; ++x) {
+                    float cov = g.Coverage(x, y);
+                    unsigned alpha = static_cast<unsigned>(cov * c.opacity * 2.55f + 0.5f);
+                    ref[y * stride + x] = {
+                        static_cast<BYTE>((GetBValue(c.color) * alpha + 127) / 255),
+                        static_cast<BYTE>((GetGValue(c.color) * alpha + 127) / 255),
+                        static_cast<BYTE>((GetRValue(c.color) * alpha + 127) / 255),
+                        static_cast<BYTE>(alpha)};
+                }
+            if (memcmp(fast, ref, sizeof(RGBQUAD) * stride * c.h) != 0) {
+                exact = false;
+                break;
+            }
+        }
+        Check(exact, "FillHighlightBits matches per-pixel Coverage bit-for-bit");
+    }
     auto centerPixel = [&]() -> DWORD& { return pixels[(height / 2) * width + width / 2]; };
     COLORREF savedColor = etm::g_settings.highlightColor;
     bool savedUseAccent = etm::g_settings.highlightUseAccent;
