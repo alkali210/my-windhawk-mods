@@ -83,14 +83,16 @@ modified menus: **Square**, **Small rounded (`DWMWCP_ROUNDSMALL`, default)**, or
 `DWMWCP_ROUND`, matching Windows 11 XAML tooltips), and square corners when set
 to **Square**.
 
-**Menu border** controls the outline on modified menus and tooltips:
-`none` (default) hides the border completely, `native` keeps the Windows
+Enable **Hide menu border** (enabled by default) to suppress the outline on
+modified menus and tooltips completely. When **Hide menu border** is disabled,
+**Menu border color** controls the outline: `native` (default) keeps the Windows
 theme border, `accent` uses the Windows system accent color, and `#RRGGBB`
-(for example, `#FF6A00`) draws a custom DWM border color. Non-native modes
-suppress the inner GDI/UxTheme outline so there is no double border, preserve
-menu dimensions, work with rounded or square corners, and protect the DWM
-border attribute from later Shell/UxTheme updates while the menu is tracked.
-Native mode and Ctrl bypass retain the complete Windows appearance.
+(for example, `#FF6A00`) draws a custom DWM border color. Hidden, accent, and
+custom color modes suppress the inner GDI/UxTheme outline so there is no double
+border, preserve menu dimensions, work with rounded or square corners, and
+protect the DWM border attribute from later Shell/UxTheme updates while the
+menu is tracked. Native mode and Ctrl bypass retain the complete Windows
+appearance.
 
 Enable **Apply material to title bar menu** to also style File Explorer's
 window menu, opened by right-clicking the title bar or pressing `Alt+Space`.

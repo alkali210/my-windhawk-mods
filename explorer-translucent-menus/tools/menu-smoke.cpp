@@ -1591,24 +1591,24 @@ void CheckHighlightGeometry(HWND) {
     {
         etm::BorderMode mode = etm::BorderMode::Native;
         COLORREF parsed = CLR_INVALID;
-        etm::ParseBorderColorSetting(L"none", mode, parsed);
+        etm::ParseBorderColorSetting(true, L"#FF6A00", mode, parsed);
         Check(mode == etm::BorderMode::Hidden && parsed == CLR_INVALID,
-              "ParseBorderColorSetting parses none as Hidden");
-        etm::ParseBorderColorSetting(L"native", mode, parsed);
+              "hideMenuBorder overrides borderColor and hides the border");
+        etm::ParseBorderColorSetting(false, L"native", mode, parsed);
         Check(mode == etm::BorderMode::Native && parsed == CLR_INVALID,
-              "ParseBorderColorSetting parses native as Native");
-        etm::ParseBorderColorSetting(L"ACCENT", mode, parsed);
+              "ParseBorderColorSetting parses native as Native when border is shown");
+        etm::ParseBorderColorSetting(false, L"ACCENT", mode, parsed);
         Check(mode == etm::BorderMode::Accent && parsed == CLR_INVALID,
               "ParseBorderColorSetting parses accent case-insensitively");
-        etm::ParseBorderColorSetting(L"#fF6a00", mode, parsed);
+        etm::ParseBorderColorSetting(false, L"#fF6a00", mode, parsed);
         Check(mode == etm::BorderMode::Custom && parsed == RGB(255, 106, 0),
               "ParseBorderColorSetting parses custom #RRGGBB");
-        etm::ParseBorderColorSetting(L"#000000", mode, parsed);
+        etm::ParseBorderColorSetting(false, L"#000000", mode, parsed);
         Check(mode == etm::BorderMode::Custom && parsed == RGB(0, 0, 0),
               "ParseBorderColorSetting treats black as a valid custom border");
-        etm::ParseBorderColorSetting(L"#00Z123", mode, parsed);
-        Check(mode == etm::BorderMode::Hidden && parsed == CLR_INVALID,
-              "ParseBorderColorSetting falls back to Hidden on invalid values");
+        etm::ParseBorderColorSetting(false, L"#00Z123", mode, parsed);
+        Check(mode == etm::BorderMode::Native && parsed == CLR_INVALID,
+              "ParseBorderColorSetting falls back to Native on invalid values");
     }
     for (auto mode : {etm::BorderMode::Native, etm::BorderMode::Hidden,
                       etm::BorderMode::Custom, etm::BorderMode::Accent}) {

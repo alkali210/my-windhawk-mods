@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.11
+// @version         1.4.0
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -109,14 +109,16 @@ modified menus: **Square**, **Small rounded (`DWMWCP_ROUNDSMALL`, default)**, or
 `DWMWCP_ROUND`, matching Windows 11 XAML tooltips), and square corners when set
 to **Square**.
 
-**Menu border** controls the outline on modified menus and tooltips:
-`none` (default) hides the border completely, `native` keeps the Windows
+Enable **Hide menu border** (enabled by default) to suppress the outline on
+modified menus and tooltips completely. When **Hide menu border** is disabled,
+**Menu border color** controls the outline: `native` (default) keeps the Windows
 theme border, `accent` uses the Windows system accent color, and `#RRGGBB`
-(for example, `#FF6A00`) draws a custom DWM border color. Non-native modes
-suppress the inner GDI/UxTheme outline so there is no double border, preserve
-menu dimensions, work with rounded or square corners, and protect the DWM
-border attribute from later Shell/UxTheme updates while the menu is tracked.
-Native mode and Ctrl bypass retain the complete Windows appearance.
+(for example, `#FF6A00`) draws a custom DWM border color. Hidden, accent, and
+custom color modes suppress the inner GDI/UxTheme outline so there is no double
+border, preserve menu dimensions, work with rounded or square corners, and
+protect the DWM border attribute from later Shell/UxTheme updates while the
+menu is tracked. Native mode and Ctrl bypass retain the complete Windows
+appearance.
 
 Enable **Apply material to title bar menu** to also style File Explorer's
 window menu, opened by right-clicking the title bar or pressing `Alt+Space`.
@@ -375,18 +377,23 @@ This implementation is distributed under GPL-3.0-or-later.
   $description: Corner rounding for modified menus. Tooltips use small rounded corners (DWMWCP_ROUNDSMALL) when rounded corners are enabled, even if menus use DWMWCP_ROUND.
   $description:zh-CN: 已修改菜单的圆角样式。启用圆角时，即使菜单选择 DWMWCP_ROUND，Tooltip 仍使用小圆角（DWMWCP_ROUNDSMALL）。
   $options:
-  - none: Square
+  - none: Square (DWMWCP_DONOTROUND)
   - small: Small rounded (DWMWCP_ROUNDSMALL)
   - round: Large rounded (DWMWCP_ROUND)
   $options:zh-CN:
-  - none: 直角
+  - none: 直角（DWMWCP_DONOTROUND）
   - small: 小圆角（DWMWCP_ROUNDSMALL）
   - round: 大圆角（DWMWCP_ROUND）
-- borderColor: none
-  $name: Menu border
-  $name:zh-CN: 菜单边框
-  $description: "none to hide the border, native to keep the Windows border, accent for the Windows accent color, or #RRGGBB for a custom DWM border color. Applies to modified menus and tooltips."
-  $description:zh-CN: "填写 none 隐藏边框，native 保留 Windows 原生边框，accent 使用 Windows 系统强调色，或填写 #RRGGBB 使用自定义 DWM 边框颜色。适用于已修改的菜单和 Tooltip。"
+- hideMenuBorder: true
+  $name: Hide menu border
+  $name:zh-CN: 隐藏菜单边框
+  $description: Suppress the outline on modified menus and tooltips without changing their size. When enabled, Menu border color is ignored.
+  $description:zh-CN: 隐藏已修改菜单和 Tooltip 的外边框，且不改变其尺寸。启用时将忽略菜单边框颜色设置。
+- borderColor: native
+  $name: Menu border color
+  $name:zh-CN: 菜单边框颜色
+  $description: "Used when Hide menu border is disabled: native to keep the Windows border, accent for the Windows accent color, or #RRGGBB for a custom DWM border color. Applies to modified menus and tooltips."
+  $description:zh-CN: "关闭“隐藏菜单边框”时生效：填写 native 保留 Windows 原生边框，accent 使用 Windows 系统强调色，或填写 #RRGGBB 使用自定义 DWM 边框颜色。适用于已修改的菜单和 Tooltip。"
 - styleWindowMenu: true
   $name: Apply material to title bar menu
   $name:zh-CN: 对标题栏菜单应用材质
@@ -576,13 +583,17 @@ void ParseHighlightColorSetting(PCWSTR value, COLORREF& color, bool& useAccent) 
 
 enum class BorderMode { Native, Hidden, Custom, Accent };
 
-void ParseBorderColorSetting(PCWSTR value, BorderMode& mode, COLORREF& color) {
+void ParseBorderColorSetting(bool hideMenuBorder,
+                             PCWSTR value,
+                             BorderMode& mode,
+                             COLORREF& color) {
     color = CLR_INVALID;
-    if (!value || !*value || !_wcsicmp(value, L"none")) {
+    if (hideMenuBorder) {
         mode = BorderMode::Hidden;
         return;
     }
-    if (!_wcsicmp(value, L"native")) {
+    if (!value || !*value || !_wcsicmp(value, L"native") ||
+        !_wcsicmp(value, L"auto")) {
         mode = BorderMode::Native;
         return;
     }
@@ -596,7 +607,7 @@ void ParseBorderColorSetting(PCWSTR value, BorderMode& mode, COLORREF& color) {
         color = parsed;
         return;
     }
-    mode = BorderMode::Hidden;
+    mode = BorderMode::Native;
 }
 
 struct Settings {
@@ -4097,7 +4108,9 @@ Settings LoadSettingsFromWindhawk() {
         Wh_GetIntSetting(L"removeIconBackground") != 0;
     settings.cornerStyle = ParseCornerStyle(
         WindhawkUtils::StringSetting::make(L"cornerStyle"));
+    const bool hideMenuBorder = Wh_GetIntSetting(L"hideMenuBorder") != 0;
     ParseBorderColorSetting(
+        hideMenuBorder,
         WindhawkUtils::StringSetting::make(L"borderColor"),
         settings.borderMode, settings.borderColor);
     settings.styleWindowMenu = Wh_GetIntSetting(L"styleWindowMenu") != 0;
