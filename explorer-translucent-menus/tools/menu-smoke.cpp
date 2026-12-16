@@ -1494,6 +1494,37 @@ void CheckHighlightGeometry(HWND) {
     popup->replayHighlightSpace = etm::ReplayHighlightSpace::None;
     etm::g_settings.selectionFade = savedFade;
 
+    Check(etm::ParseSelectionFadeDuration(0) == 350 &&
+          etm::ParseSelectionFadeDuration(-50) == 350 &&
+          etm::ParseSelectionFadeDuration(1) == 50 &&
+          etm::ParseSelectionFadeDuration(50) == 50 &&
+          etm::ParseSelectionFadeDuration(180) == 180 &&
+          etm::ParseSelectionFadeDuration(2000) == 2000 &&
+          etm::ParseSelectionFadeDuration(5000) == 2000,
+          "ParseSelectionFadeDuration defaults non-positive values and clamps to 50-2000 ms");
+    {
+        DWORD savedDuration = etm::g_settings.selectionFadeDuration;
+        etm::g_settings.selectionFadeDuration = 120;
+        RECT sampleRect{};
+        GetWindowRect(popup->hwnd, &sampleRect);
+        if (sampleRect.right - sampleRect.left > 80)
+            sampleRect.right = sampleRect.left + 80;
+        if (sampleRect.bottom - sampleRect.top > 24)
+            sampleRect.bottom = sampleRect.top + 24;
+        etm::SelectionReplay* replay = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+        Check(replay != nullptr && etm::SubmitSelectionReplay(replay),
+              "custom-duration selection replay submits cleanly");
+        bool shown = WaitForVisibleReplay() == 1;
+        ULONGLONG shownAt = GetTickCount64();
+        ULONGLONG deadline = shownAt + 240;
+        while (VisibleReplays() > 0 && GetTickCount64() < deadline)
+            PumpFor(10);
+        ULONGLONG elapsed = GetTickCount64() - shownAt;
+        Check(shown && VisibleReplays() == 0 && elapsed < 240,
+              "selection replay honors custom fade duration shorter than 350 ms");
+        etm::g_settings.selectionFadeDuration = savedDuration;
+    }
+
     auto savedBorderMode = etm::g_settings.borderMode;
     COLORREF savedBorderColor = etm::g_settings.borderColor;
     {

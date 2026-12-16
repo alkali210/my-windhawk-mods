@@ -126,7 +126,7 @@ after mouse selection:
 | --- | --- |
 | Windows animation | Keep the system selection fade, including its possible black background |
 | Close immediately | Dismiss without a selection fade |
-| Recreate fade animation (default) | Fade a snapshot of the fully composited item for 350 ms |
+| Recreate fade animation (default) | Fade a snapshot of the fully composited item (default 350 ms, configurable via **Click fade duration**) |
 
 Replay captures the visible hover appearance before the pressed-state paint,
 including the material, text, and icons. The fade is clipped to the custom

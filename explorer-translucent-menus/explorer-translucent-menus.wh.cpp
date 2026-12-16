@@ -4,7 +4,7 @@
 // @name:zh-CN      Explorer 上下文菜单半透明
 // @description     Translucent materials and optional borderless classic context menus for File Explorer
 // @description:zh-CN 对 Explorer 经典上下文菜单应用半透明材质
-// @version         1.3.7
+// @version         1.3.8
 // @author          alkali210
 // @github          https://github.com/alkali210
 // @include         explorer.exe
@@ -152,7 +152,7 @@ after mouse selection:
 | --- | --- |
 | Windows animation | Keep the system selection fade, including its possible black background |
 | Close immediately | Dismiss without a selection fade |
-| Recreate fade animation (default) | Fade a snapshot of the fully composited item for 350 ms |
+| Recreate fade animation (default) | Fade a snapshot of the fully composited item (default 350 ms, configurable via **Click fade duration**) |
 
 Replay captures the visible hover appearance before the pressed-state paint,
 including the material, text, and icons. The fade is clipped to the custom
@@ -354,6 +354,11 @@ This implementation is distributed under GPL-3.0-or-later.
       - native: Windows 动画（可能出现黑色背景）
       - instant: 立即关闭
       - replay: 重现淡出动画
+    - selectionFadeDuration: 350
+      $name: Click fade duration (ms)
+      $name:zh-CN: 点击淡出动画时长（毫秒）
+      $description: Duration in milliseconds for Recreate fade animation (50-2000, default 350). Set to 0 to use the default 350 ms.
+      $description:zh-CN: “重现淡出动画”的持续时间，单位为毫秒（50-2000，默认 350）。设为 0 时使用默认 350 毫秒。
   $name: Hover highlight
   $name:zh-CN: 悬停高亮
 - cornerStyle: small
@@ -454,6 +459,20 @@ enum class Material {
 };
 
 enum class SelectionFade { Native, Instant, Replay };
+
+constexpr DWORD kDefaultSelectionReplayDuration = 350;
+constexpr DWORD kMinSelectionReplayDuration = 50;
+constexpr DWORD kMaxSelectionReplayDuration = 2000;
+
+DWORD ParseSelectionFadeDuration(int value) {
+    if (value <= 0)
+        return kDefaultSelectionReplayDuration;
+    if (value < static_cast<int>(kMinSelectionReplayDuration))
+        return kMinSelectionReplayDuration;
+    if (value > static_cast<int>(kMaxSelectionReplayDuration))
+        return kMaxSelectionReplayDuration;
+    return static_cast<DWORD>(value);
+}
 
 SelectionFade ParseSelectionFade(PCWSTR value) {
     if (value && !_wcsicmp(value, L"native"))
@@ -594,6 +613,7 @@ struct Settings {
     bool styleNavigationTooltips = false;
     bool styleStatusBarTooltips = false;
     SelectionFade selectionFade = SelectionFade::Replay;
+    DWORD selectionFadeDuration = kDefaultSelectionReplayDuration;
 
     bool SuppressNativeBorder() const { return borderMode != BorderMode::Native; }
     bool MatchMenuForeground() const { return matchMenuForeground && theme != 0; }
@@ -778,7 +798,6 @@ struct SelectionReplay {
 
 constexpr PCWSTR kSelectionReplayClass =
     L"ExplorerTranslucentMenus.SelectionReplay";
-constexpr DWORD kSelectionReplayDuration = 350;
 SRWLOCK g_selectionReplayLock = SRWLOCK_INIT;
 HANDLE g_selectionReplayThread = nullptr;
 HANDLE g_selectionReplayStop = nullptr;
@@ -917,13 +936,13 @@ DWORD WINAPI SelectionReplayThreadProc(void*) {
     while (!quit) {
         DWORD timeout = INFINITE;
         if (surface.replay) {
+            const DWORD duration = ParseSelectionFadeDuration(
+                static_cast<int>(g_settings.selectionFadeDuration));
             ULONGLONG elapsed = GetTickCount64() - surface.started;
-            if (!IsWindow(surface.hwnd) ||
-                elapsed >= kSelectionReplayDuration) {
+            if (!IsWindow(surface.hwnd) || elapsed >= duration) {
                 ClearSelectionReplaySurface(surface);
             } else {
-                BYTE alpha = static_cast<BYTE>(
-                    255 - elapsed * 255 / kSelectionReplayDuration);
+                BYTE alpha = static_cast<BYTE>(255 - elapsed * 255 / duration);
                 if (alpha != surface.alpha) {
                     if (!PresentSelectionReplay(surface, surface.replay, alpha))
                         ClearSelectionReplaySurface(surface);
@@ -931,7 +950,7 @@ DWORD WINAPI SelectionReplayThreadProc(void*) {
                         surface.alpha = alpha;
                 }
                 if (surface.replay) {
-                    ULONGLONG remaining = kSelectionReplayDuration - elapsed;
+                    ULONGLONG remaining = duration - elapsed;
                     timeout = static_cast<DWORD>(remaining < 16 ? remaining : 16);
                 }
             }
@@ -3955,6 +3974,8 @@ BOOL Wh_ModInit() {
     g_settings.highlightInset = highlightInset < 0 ? 0 : highlightInset;
     g_settings.selectionFade = ParseSelectionFade(
         WindhawkUtils::StringSetting::make(L"hoverHighlight.selectionFade"));
+    g_settings.selectionFadeDuration = ParseSelectionFadeDuration(
+        Wh_GetIntSetting(L"hoverHighlight.selectionFadeDuration"));
     g_settings.repairIcons = Wh_GetIntSetting(L"repairIcons") != 0;
     g_settings.removeIconBackground =
         Wh_GetIntSetting(L"removeIconBackground") != 0;
