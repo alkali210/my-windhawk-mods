@@ -163,7 +163,9 @@ Replay captures the visible hover appearance before the pressed-state paint,
 including the material, text, and icons. The fade is clipped to the custom
 highlight even when Windows drew the item offscreen. The non-interactive
 overlay runs on a separate thread, so menu command delivery does not wait
-for it to show or finish the fade.
+for it to show or finish the fade. By default, a new click fade replaces an
+earlier one; enable **Allow overlapping click fades** (off by default) to let
+multiple fades play at the same time (useful with longer fade durations).
 It respects Windows' selection-fade and UI-effects settings and never changes
 global animation preferences.
 
@@ -369,6 +371,11 @@ This implementation is distributed under GPL-3.0-or-later.
       $name:zh-CN: 点击淡出动画时长（毫秒）
       $description: Duration in milliseconds for Recreate fade animation (50-2000, default 350). Set to 0 to use the default 350 ms.
       $description:zh-CN: “重现淡出动画”的持续时间，单位为毫秒（50-2000，默认 350）。设为 0 时使用默认 350 毫秒。
+    - selectionFadeMultiple: false
+      $name: Allow overlapping click fades
+      $name:zh-CN: 允许多个点击淡出动画同时存在
+      $description: Allow multiple Recreate fade animations to play simultaneously instead of replacing the previous one. Useful with long fade durations.
+      $description:zh-CN: 允许多个“重现淡出动画”同时播放，而不是在新的点击开始时截断上一个动画。适合配合较长的淡出时长使用。
   $name: Hover highlight
   $name:zh-CN: 悬停高亮
 - cornerStyle: small
@@ -635,6 +642,7 @@ struct Settings {
     bool styleStatusBarTooltips = false;
     SelectionFade selectionFade = SelectionFade::Replay;
     DWORD selectionFadeDuration = kDefaultSelectionReplayDuration;
+    bool selectionFadeMultiple = false;
 
     bool SuppressNativeBorder() const { return borderMode != BorderMode::Native; }
     bool MatchMenuForeground() const { return matchMenuForeground && theme != 0; }
@@ -858,8 +866,10 @@ struct Popup : Backdrop {
 struct SelectionReplay {
     RECT screenRect;
     HBITMAP bitmap;
+    SelectionReplay* next;
 };
 
+constexpr size_t kMaxSelectionReplays = 8;
 constexpr PCWSTR kSelectionReplayClass =
     L"ExplorerTranslucentMenus.SelectionReplay";
 SRWLOCK g_selectionReplayLock = SRWLOCK_INIT;
@@ -891,12 +901,33 @@ void DiscardSelectionReplay(SelectionReplay* replay) {
     HeapFree(GetProcessHeap(), 0, replay);
 }
 
+void DiscardSelectionReplayList(SelectionReplay* head) {
+    while (head) {
+        SelectionReplay* next = head->next;
+        head->next = nullptr;
+        DiscardSelectionReplay(head);
+        head = next;
+    }
+}
+
+SelectionReplay* ReverseSelectionReplayList(SelectionReplay* head) {
+    SelectionReplay* reversed = nullptr;
+    while (head) {
+        SelectionReplay* next = head->next;
+        head->next = reversed;
+        reversed = head;
+        head = next;
+    }
+    return reversed;
+}
+
 struct SelectionReplaySurface {
     HWND hwnd = nullptr;
     HDC dc = nullptr;
     HGDIOBJ oldBitmap = nullptr;
     SelectionReplay* replay = nullptr;
     ULONGLONG started = 0;
+    ULONGLONG order = 0;
     DWORD duration = kDefaultSelectionReplayDuration;
     BYTE alpha = 255;
 };
@@ -997,29 +1028,72 @@ DWORD WINAPI SelectionReplayThreadProc(void*) {
     if (!RegisterClassExW(&windowClass))
         return 0;
 
-    SelectionReplaySurface surface;
+    SelectionReplaySurface surfaces[kMaxSelectionReplays]{};
+    ULONGLONG nextOrder = 0;
+    auto clearAllSurfaces = [&]() {
+        for (auto& surface : surfaces) {
+            if (surface.replay)
+                ClearSelectionReplaySurface(surface);
+        }
+    };
+    auto startReplay = [&](SelectionReplay* replay, bool allowMultiple) {
+        if (!allowMultiple) {
+            clearAllSurfaces();
+            if (!CreateSelectionReplaySurface(instance, replay, surfaces[0])) {
+                ClearSelectionReplaySurface(surfaces[0]);
+            } else {
+                surfaces[0].order = ++nextOrder;
+            }
+            return;
+        }
+        SelectionReplaySurface* slot = nullptr;
+        for (auto& surface : surfaces) {
+            if (!surface.replay) {
+                slot = &surface;
+                break;
+            }
+        }
+        if (!slot) {
+            slot = &surfaces[0];
+            for (size_t i = 1; i < kMaxSelectionReplays; ++i) {
+                if (surfaces[i].order < slot->order)
+                    slot = &surfaces[i];
+            }
+            ClearSelectionReplaySurface(*slot);
+        }
+        if (!CreateSelectionReplaySurface(instance, replay, *slot)) {
+            ClearSelectionReplaySurface(*slot);
+        } else {
+            slot->order = ++nextOrder;
+        }
+    };
+
     HANDLE events[] = {g_selectionReplayStop, g_selectionReplayRequest};
     bool quit = false;
     while (!quit) {
         DWORD timeout = INFINITE;
-        if (surface.replay) {
+        ULONGLONG now = GetTickCount64();
+        for (auto& surface : surfaces) {
+            if (!surface.replay)
+                continue;
             const DWORD duration = surface.duration;
-            ULONGLONG elapsed = GetTickCount64() - surface.started;
+            ULONGLONG elapsed = now >= surface.started ? now - surface.started : 0;
             if (!IsWindow(surface.hwnd) || elapsed >= duration) {
                 ClearSelectionReplaySurface(surface);
-            } else {
-                BYTE alpha = static_cast<BYTE>(255 - elapsed * 255 / duration);
-                if (alpha != surface.alpha) {
-                    if (!PresentSelectionReplay(surface, surface.replay, alpha))
-                        ClearSelectionReplaySurface(surface);
-                    else
-                        surface.alpha = alpha;
-                }
-                if (surface.replay) {
-                    ULONGLONG remaining = duration - elapsed;
-                    timeout = static_cast<DWORD>(remaining < 16 ? remaining : 16);
-                }
+                continue;
             }
+            BYTE alpha = static_cast<BYTE>(255 - elapsed * 255 / duration);
+            if (alpha != surface.alpha) {
+                if (!PresentSelectionReplay(surface, surface.replay, alpha)) {
+                    ClearSelectionReplaySurface(surface);
+                    continue;
+                }
+                surface.alpha = alpha;
+            }
+            ULONGLONG remaining = duration - elapsed;
+            DWORD wait = static_cast<DWORD>(remaining < 16 ? remaining : 16);
+            if (wait < timeout)
+                timeout = wait;
         }
         DWORD result = MsgWaitForMultipleObjectsEx(
             ARRAYSIZE(events), events, timeout, QS_ALLINPUT,
@@ -1027,11 +1101,34 @@ DWORD WINAPI SelectionReplayThreadProc(void*) {
         if (result == WAIT_OBJECT_0 || result == WAIT_FAILED)
             break;
         if (result == WAIT_OBJECT_0 + 1) {
-            if (SelectionReplay* replay = g_selectionReplayPending.exchange(
+            if (SelectionReplay* pending = g_selectionReplayPending.exchange(
                     nullptr, std::memory_order_acq_rel)) {
-                ClearSelectionReplaySurface(surface);
-                if (!CreateSelectionReplaySurface(instance, replay, surface))
-                    ClearSelectionReplaySurface(surface);
+                const bool allowMultiple = ReadSettings().selectionFadeMultiple;
+                if (!allowMultiple) {
+                    // pending is the LIFO head, so it is the newest request.
+                    SelectionReplay* older = pending->next;
+                    pending->next = nullptr;
+                    DiscardSelectionReplayList(older);
+                    startReplay(pending, false);
+                } else {
+                    SelectionReplay* fifo = ReverseSelectionReplayList(pending);
+                    size_t total = 0;
+                    for (SelectionReplay* item = fifo; item; item = item->next)
+                        ++total;
+                    while (total > kMaxSelectionReplays && fifo) {
+                        SelectionReplay* drop = fifo;
+                        fifo = fifo->next;
+                        drop->next = nullptr;
+                        DiscardSelectionReplay(drop);
+                        --total;
+                    }
+                    while (fifo) {
+                        SelectionReplay* next = fifo->next;
+                        fifo->next = nullptr;
+                        startReplay(fifo, true);
+                        fifo = next;
+                    }
+                }
             }
         } else if (result == WAIT_OBJECT_0 + ARRAYSIZE(events)) {
             // Bound each batch so message traffic cannot starve stop or fade.
@@ -1047,7 +1144,7 @@ DWORD WINAPI SelectionReplayThreadProc(void*) {
             }
         }
     }
-    ClearSelectionReplaySurface(surface);
+    clearAllSurfaces();
     UnregisterClassW(kSelectionReplayClass, instance);
     return 0;
 }
@@ -1064,7 +1161,7 @@ void CloseSelectionReplayWorkerHandles() {
     g_selectionReplayThread = nullptr;
     g_selectionReplayStop = nullptr;
     g_selectionReplayRequest = nullptr;
-    DiscardSelectionReplay(g_selectionReplayPending.exchange(
+    DiscardSelectionReplayList(g_selectionReplayPending.exchange(
         nullptr, std::memory_order_acq_rel));
 }
 
@@ -1092,25 +1189,41 @@ bool EnsureSelectionReplayWorker() {
     return true;
 }
 
-// The newest queued replay replaces any unclaimed request. The worker takes
-// ownership with exchange, so a superseded bitmap can only be freed once.
+// In single-replay mode, the newest queued replay replaces any unclaimed
+// request. In multi-replay mode, requests push onto a lock-free LIFO stack
+// drained atomically by the worker via exchange(nullptr).
 bool SubmitSelectionReplay(SelectionReplay* replay) {
     SelectionReplayErrorGuard errorGuard;
     if (!replay)
         return false;
+    replay->next = nullptr;
+    const bool allowMultiple = ReadSettings().selectionFadeMultiple;
     bool queued = false;
+    SelectionReplay* toDiscard = nullptr;
     {
         SelectionReplayLockGuard lockGuard;
         if (!g_selectionReplayStopping && EnsureSelectionReplayWorker()) {
-            replay = g_selectionReplayPending.exchange(
-                replay, std::memory_order_acq_rel);
+            if (allowMultiple) {
+                SelectionReplay* head =
+                    g_selectionReplayPending.load(std::memory_order_relaxed);
+                do {
+                    replay->next = head;
+                } while (!g_selectionReplayPending.compare_exchange_weak(
+                    head, replay, std::memory_order_release,
+                    std::memory_order_relaxed));
+            } else {
+                toDiscard = g_selectionReplayPending.exchange(
+                    replay, std::memory_order_acq_rel);
+            }
+            replay = nullptr;
             queued = SetEvent(g_selectionReplayRequest) != FALSE;
             if (!queued)
-                DiscardSelectionReplay(g_selectionReplayPending.exchange(
+                DiscardSelectionReplayList(g_selectionReplayPending.exchange(
                     nullptr, std::memory_order_acq_rel));
         }
     }
     DiscardSelectionReplay(replay);
+    DiscardSelectionReplayList(toDiscard);
     return queued;
 }
 
@@ -4103,6 +4216,8 @@ Settings LoadSettingsFromWindhawk() {
         WindhawkUtils::StringSetting::make(L"hoverHighlight.selectionFade"));
     settings.selectionFadeDuration = ParseSelectionFadeDuration(
         Wh_GetIntSetting(L"hoverHighlight.selectionFadeDuration"));
+    settings.selectionFadeMultiple =
+        Wh_GetIntSetting(L"hoverHighlight.selectionFadeMultiple") != 0;
     settings.repairIcons = Wh_GetIntSetting(L"repairIcons") != 0;
     settings.removeIconBackground =
         Wh_GetIntSetting(L"removeIconBackground") != 0;

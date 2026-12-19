@@ -1583,6 +1583,65 @@ void CheckHighlightGeometry(HWND) {
         ULONGLONG elapsed = GetTickCount64() - shownAt;
         Check(shown && VisibleReplays() == 0 && elapsed < 240,
               "selection replay honors custom fade duration shorter than 350 ms");
+
+        bool savedMultiple = etm::g_settings.selectionFadeMultiple;
+        auto waitReplays = [](unsigned target, ULONGLONG maxWaitMs) {
+            ULONGLONG end = GetTickCount64() + maxWaitMs;
+            while (VisibleReplays() != target && GetTickCount64() < end)
+                PumpFor(10);
+            return VisibleReplays();
+        };
+
+        // Default single-replay mode replaces an active fade with the newer one.
+        etm::g_settings.selectionFadeDuration = 400;
+        etm::g_settings.selectionFadeMultiple = false;
+        etm::SelectionReplay* singleA = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+        etm::SelectionReplay* singleB = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+        Check(singleA && singleB && etm::SubmitSelectionReplay(singleA),
+              "first single-mode replay submits cleanly");
+        Check(waitReplays(1, 200) == 1 && etm::SubmitSelectionReplay(singleB),
+              "second single-mode replay submits while first is active");
+        PumpFor(60);
+        Check(VisibleReplays() == 1,
+              "single-replay mode replaces the earlier fade instead of overlapping");
+        Check(waitReplays(0, 600) == 0,
+              "replaced single-mode replay expires cleanly");
+
+        // Overlapping mode allows multiple fades to coexist and caps concurrency.
+        etm::g_settings.selectionFadeMultiple = true;
+        etm::SelectionReplay* multiA = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+        etm::SelectionReplay* multiB = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+        Check(multiA && multiB && etm::SubmitSelectionReplay(multiA),
+              "first overlapping replay submits cleanly");
+        Check(waitReplays(1, 200) == 1 && etm::SubmitSelectionReplay(multiB),
+              "second overlapping replay submits while first is active");
+        Check(waitReplays(2, 200) == 2,
+              "selectionFadeMultiple allows multiple click fades simultaneously");
+        Check(waitReplays(0, 650) == 0,
+              "overlapping click fades all expire cleanly");
+
+        etm::g_settings.selectionFadeDuration = 350;
+        etm::SelectionReplay* burst[etm::kMaxSelectionReplays + 2]{};
+        bool burstCaptured = true;
+        for (auto*& item : burst) {
+            item = etm::CaptureSelectionReplay(popup->hwnd, sampleRect, false);
+            burstCaptured = burstCaptured && item != nullptr;
+        }
+        bool burstSubmitted = burstCaptured;
+        for (auto*& item : burst) {
+            if (item) {
+                burstSubmitted = etm::SubmitSelectionReplay(item) && burstSubmitted;
+                item = nullptr;
+            }
+        }
+        Check(burstSubmitted &&
+              waitReplays(static_cast<unsigned>(etm::kMaxSelectionReplays), 250) ==
+                  static_cast<unsigned>(etm::kMaxSelectionReplays),
+              "overlapping click fades are bounded to kMaxSelectionReplays active overlays");
+        Check(waitReplays(0, 600) == 0,
+              "bounded burst of overlapping fades expires cleanly without leaks");
+
+        etm::g_settings.selectionFadeMultiple = savedMultiple;
         etm::g_settings.selectionFadeDuration = savedDuration;
     }
 
@@ -1649,6 +1708,7 @@ void CheckHighlightGeometry(HWND) {
         hot.alignUahHighlight = true;
         hot.selectionFade = etm::SelectionFade::Instant;
         hot.selectionFadeDuration = 180;
+        hot.selectionFadeMultiple = true;
         hot.cornerStyle = etm::CornerStyle::Round;
         hot.borderMode = etm::BorderMode::Custom;
         hot.borderColor = RGB(0xff, 0x6a, 0x00);

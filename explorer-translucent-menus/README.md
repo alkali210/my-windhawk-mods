@@ -137,7 +137,9 @@ Replay captures the visible hover appearance before the pressed-state paint,
 including the material, text, and icons. The fade is clipped to the custom
 highlight even when Windows drew the item offscreen. The non-interactive
 overlay runs on a separate thread, so menu command delivery does not wait
-for it to show or finish the fade.
+for it to show or finish the fade. By default, a new click fade replaces an
+earlier one; enable **Allow overlapping click fades** (off by default) to let
+multiple fades play at the same time (useful with longer fade durations).
 It respects Windows' selection-fade and UI-effects settings and never changes
 global animation preferences.
 
